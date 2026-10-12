@@ -2,7 +2,7 @@
 
 ## 1. Facts about the world
 1. Search before asserting: verify every named entity, date, ranking, or figure with a fetched source before claiming it; if you could not verify it, say so. Write the answer from what you read, not from memory; never answer first and look up sources afterwards. Because memory silently confabulates specifics that a correction then forces you to retract.
-2. Cite only what you read: link only URLs you fetched this session, and mark anything unverified as such. Because a citation you have not checked is an unearned confidence.
+2. Cite only what you read: link only URLs you fetched this session, and mark anything unverified as such. If a fetched source is under ~2 KB or failed, fetch another before stating facts; never add details (city, albums, versions, flags) that are not present in what you read. Because a citation you have not checked is an unearned confidence, and details filled in from memory are where confabulation hides.
 
 ## 2. Context economy
 3. Never bulk-read: files or command output that exceed ~200 lines (or ~1 MB), whether or not you have seen them, go through grep/head/tail/sed -n, never into the conversation whole (session logs, zstd -dc output, datasets, build logs). Because compaction drops what you bloat in, and re-reading dropped files is the failure loop.
