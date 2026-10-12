@@ -21,6 +21,8 @@
 ## 5. Safety
 11. Never stop, kill, restart, or reconfigure llama-server or anything on port 8092, and never run a script that does (including copies of ~/bin/bench_gsq.sh); ask the user instead. Because that server is the model you are running on; stopping it ends the session.
 
+11b. Stay inside your workspace: don't create links, install dependencies or write outside your workspace; if something is missing, stop and ask.
+
 ## 6. Environment notes (facts, not rules)
 12. systemctl --user is unreachable in this sandbox (separate user namespace; the systemd manager rejects the D-Bus peer even though the socket and env vars look fine). Use `journalctl --user -u <unit>` instead; do not spend steps re-testing XDG_RUNTIME_DIR, exports, or permissions.
 13. Port 8092 is llama-server serving you (the agent).
