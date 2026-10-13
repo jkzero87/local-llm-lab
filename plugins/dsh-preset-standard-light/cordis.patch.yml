@@ -19,7 +19,8 @@
             name: '@deepseek-ai/dsh-persona'
             config:
               prefix: You are a coding agent powered by the {{model}} model.
-              suffix: !!js "process.versions.electron ? '' : 'Your working directory is {{cwd}}.'"
+              # Desktop (Electron) only; production (non-Electron) keeps the working-directory line unchanged.
+              suffix: !!js "process.versions.electron ? 'When an answer uses web_search or web_fetch results, every number, date and proper name in it must come from that tool output. If you add anything from your own knowledge, mark it inline as (sin fuente).' : 'Your working directory is {{cwd}}.'"
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:
