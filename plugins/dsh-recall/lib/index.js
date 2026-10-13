@@ -43,8 +43,15 @@ function measureBlocks(blocks) {
  * recall can restore them. Mirrors the stock tool-result pruner.
  * @param ctx - plugin context providing the injected token meter.
  * @param session - session whose current surface is rewritten.
+ * @param exempt - tool names whose results are never capped.
  */
-function capSession(ctx, session) {
+function capSession(ctx, session, exempt) {
+  const toolNames = new Map();
+  if (exempt.size > 0) {
+    for (const event of session.snapshotEvents()) {
+      if (event?.type === "tool/call") toolNames.set(event.data.callId, event.data.name);
+    }
+  }
   const candidates = [];
   for (const seq of [...session.surface.nodes]) {
     const event = session.eventAt(seq);
@@ -58,6 +65,8 @@ function capSession(ctx, session) {
     const result = wrapped ? original.content[0] : undefined;
     const blocks = wrapped ? result.content : original.content;
     if (!Array.isArray(blocks)) continue;
+    const callId = original.toolCallId ?? result?.toolCallId ?? result?.callId;
+    if (exempt.has(toolNames.get(callId))) continue;
     const totalChars = measureBlocks(blocks);
     if (totalChars <= CAP_THRESHOLD_CHARS) continue;
     const removed = totalChars - CAP_HEAD_CHARS - CAP_TAIL_CHARS;
@@ -104,6 +113,7 @@ function capSession(ctx, session) {
 }
 
 function apply(ctx, config) {
+  const capExempt = new Set(config?.capExemptTools ?? []);
   ctx.effect(() => {
     const dispose = ctx.tools.register(
         defineTool({
@@ -292,7 +302,7 @@ function apply(ctx, config) {
     }, "dsh-recall: recall and recall_index tools");
   ctx.on("agent/pre-step", async ({ agent, signal }, next) => {
     if (!signal.aborted) {
-      try { capSession(ctx, agent.session); }
+      try { capSession(ctx, agent.session, capExempt); }
       catch (error) { ctx.logger.warn(`recall cap failed: ${error.message}; continuing`); }
     }
     return next();
