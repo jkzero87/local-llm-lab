@@ -8,12 +8,19 @@
  * "Scoped registrations shadow globals"). It imports nothing: the tool definition is built in the shape shared by
  * dsh-tools 0.1.7-rc.2 and 0.2.1-alpha.2 (name, description, JSON Schema parameters, output {schema, render}, execute).
  * Tokens are estimated as characters / charsPerToken.
+ *
+ * Before scoring, boilerplate sections are dropped (isJunkSection): tag boxes, "read more" blocks and name/link lists.
+ * List pages (isListPage) are skimmed instead: heading plus the first two sentences of every list item, in order,
+ * within skimBudgetTokens, and BM25-best sections fill what is left. Reason (2026-10-16, sessions 6ead7921/60623d02):
+ * with the model's real list queries ("lista ... nombres ciudad año") BM25 picked the "MÁS SOBRE: ..." tag box,
+ * "Siga leyendo:" and titles, dropped every band section, and the model answered "Kraken — Bucaramanga".
  */
 
 export const name = 'web-fetch-focus'
 export const inject = ['tools', 'web']
 
-const DEFAULTS = { budgetTokens: 1200, fallbackTokens: 3000, charsPerToken: 3.5, timeoutMs: 20000, maxSourceChars: 800000 }
+const DEFAULTS = { budgetTokens: 1200, skimBudgetTokens: 1600, fallbackTokens: 3000, charsPerToken: 3.5, timeoutMs: 20000,
+  maxSourceChars: 800000 }
 
 const DROP_TAGS = new Set(['script', 'style', 'noscript', 'nav', 'header', 'footer', 'aside', 'form', 'iframe', 'svg',
   'button', 'figure', 'template', 'select', 'textarea', 'canvas', 'video', 'audio', 'object', 'embed'])
@@ -33,6 +40,22 @@ const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', 
   bull: '•', copy: '©', reg: '®', euro: '€' }
 const BM25_K1 = 1.5
 const BM25_B = 0.75
+// Boilerplate headings (Spanish and English news sites): tag boxes, "read more", related links, sharing.
+const JUNK_HEADING = /^\s*(m[aá]s sobre|siga leyendo|sigue leyendo|te puede interesar|tambi[eé]n te puede|relacionad|art[ií]culos relacionados|etiquetas|tags?\b|compartir|comparte|lea tambi[eé]n|lee tambi[eé]n|m[aá]s noticias|m[aá]s de m[uú]sica|webs de|related|read more|share)/i
+// A section is a name/link list when it has at least LIST_MIN_SEPARATORS '•', '|' or '·' separators, or at least
+// LIST_MIN_COMMA_ITEMS comma-separated items averaging at most LIST_MAX_ITEM_WORDS words, and at most
+// LIST_MAX_SENTENCES sentence ends: names joined by separators, not prose.
+const LIST_MIN_SEPARATORS = 4
+const LIST_MIN_COMMA_ITEMS = 6
+const LIST_MAX_ITEM_WORDS = 3
+const LIST_MAX_SENTENCES = 1
+// List page: at least LIST_MIN_ITEMS sibling sections at one heading level (or numbered/"(year)" item paragraphs),
+// and a list cue ("10 bandas", top, lista, ranking, mejores, esenciales) in the page title or in the query, so long
+// articles with many h2 chapters (Wikipedia biographies) keep the BM25 focus.
+const LIST_MIN_ITEMS = 5
+const LIST_CUE = /(\btop\b|\blista\b|\blistado\b|\branking\b|\bmejores\b|\besenciales\b|\b\d{1,2}\s+\p{L}{3,})/iu
+const ITEM_PARAGRAPH = /^(\d{1,2}[.)]\s*\p{Lu}[^.!?]{0,60}|\p{Lu}[^.!?]{0,60}\(\d{4}\))$/u
+const SKIM_SENTENCES = 2
 
 /** Decode HTML character references; unknown named references stay as written. */
 export function decodeEntities(text) {
@@ -60,11 +83,11 @@ export function cleanBlocks(html) {
   let buf = ''
   let containerSeq = 0
   const dropping = () => stack.some(e => e.drop)
-  const flush = (kind) => {
+  const flush = (kind, level = 0) => {
     const text = decodeEntities(buf).replace(/\s+/g, ' ').trim()
     buf = ''
     if (!text) return
-    blocks.push({ kind, text, containers: stack.filter(e => e.container !== undefined).map(e => e.container) })
+    blocks.push({ kind, level, text, containers: stack.filter(e => e.container !== undefined).map(e => e.container) })
   }
   const lower = html.toLowerCase()
   const tagRe = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<![^>]*>|<\/?([a-zA-Z][a-zA-Z0-9-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g
@@ -87,7 +110,7 @@ export function cleanBlocks(html) {
     if (closing) {
       const idx = stack.map(e => e.tag).lastIndexOf(tag)
       if (idx < 0) continue
-      if (BLOCKS.has(tag) && !dropping()) flush(HEADINGS.has(tag) ? 'h' : 'p')
+      if (BLOCKS.has(tag) && !dropping()) flush(HEADINGS.has(tag) ? 'h' : 'p', HEADINGS.has(tag) ? Number(tag[1]) : 0)
       stack.length = idx
       continue
     }
@@ -116,26 +139,64 @@ export function cleanBlocks(html) {
   const kept = best !== undefined && perContainer.get(best) >= 0.3 * total
     ? unique.filter(b => b.containers.includes(best))
     : unique
-  return kept.map(({ kind, text }) => ({ kind, text }))
+  return kept.map(({ kind, level, text }) => ({ kind, level, text }))
 }
 
-/** Sections [{heading, body}] split at h1-h4; without headings, one section per paragraph. */
+/**
+ * Sections [{heading, level, body}] split at h1-h4; without headings, one section per paragraph. When at least
+ * LIST_MIN_ITEMS paragraphs are numbered or "Name (year)" items, they become level-9 item headings.
+ */
 export function sectionsOf(blocks) {
-  if (!blocks.some(b => b.kind === 'h')) return blocks.map(b => ({ heading: '', body: b.text }))
+  const items = blocks.filter(b => b.kind === 'p' && ITEM_PARAGRAPH.test(b.text)).length
+  const marked = items >= LIST_MIN_ITEMS
+    ? blocks.map(b => (b.kind === 'p' && ITEM_PARAGRAPH.test(b.text) ? { ...b, kind: 'h', level: 9 } : b))
+    : blocks
+  if (!marked.some(b => b.kind === 'h')) return marked.map(b => ({ heading: '', level: 0, body: b.text }))
   const sections = []
   let heading = ''
+  let level = 0
   let body = []
-  for (const b of blocks) {
+  for (const b of marked) {
     if (b.kind === 'h') {
-      if (heading || body.length) sections.push({ heading, body: body.join('\n') })
+      if (heading || body.length) sections.push({ heading, level, body: body.join('\n') })
       heading = b.text
+      level = b.level ?? 0
       body = []
     } else {
       body.push(b.text)
     }
   }
-  if (heading || body.length) sections.push({ heading, body: body.join('\n') })
+  if (heading || body.length) sections.push({ heading, level, body: body.join('\n') })
   return sections
+}
+
+/** Boilerplate: a junk heading, or a name/link list without prose (thresholds above). */
+export function isJunkSection(section) {
+  if (JUNK_HEADING.test(section.heading)) return true
+  const text = `${section.heading} ${section.body}`.trim()
+  const sentenceEnds = (text.match(/[.!?](\s|$)/g) ?? []).length
+  if (sentenceEnds > LIST_MAX_SENTENCES) return false
+  const separators = (text.match(/[•|·]/g) ?? []).length
+  if (separators >= LIST_MIN_SEPARATORS) return true
+  const items = text.split(',').map(t => t.trim()).filter(Boolean)
+  const avgWords = items.reduce((n, t) => n + t.split(/\s+/).length, 0) / (items.length || 1)
+  return items.length >= LIST_MIN_COMMA_ITEMS && avgWords <= LIST_MAX_ITEM_WORDS
+}
+
+/** Heading level of the list items when the page is a list page (see LIST_MIN_ITEMS, LIST_CUE); otherwise undefined. */
+export function listLevel(sections, query) {
+  const counts = new Map()
+  for (const s of sections) if (s.heading && s.level && !isJunkSection(s)) counts.set(s.level, (counts.get(s.level) ?? 0) + 1)
+  let best
+  for (const [lv, n] of counts) if (n >= LIST_MIN_ITEMS && (best === undefined || n > counts.get(best))) best = lv
+  if (best === undefined) return undefined
+  const title = sections.find(s => s.level === 1)?.heading ?? ''
+  return LIST_CUE.test(title) || LIST_CUE.test(query) ? best : undefined
+}
+
+function firstSentences(body, n) {
+  const sentences = body.replace(/\s+/g, ' ').split(/(?<=[.!?…])\s+(?=[\p{Lu}¿¡"“‘«(])/u)
+  return sentences.slice(0, n).join(' ')
 }
 
 function fold(text) {
@@ -176,15 +237,21 @@ function renderSection(s) {
  * "[... N secciones omitidas]". Otherwise the cleaned text cut at fallbackTokens.
  * @returns {{text: string, mode: 'focus'|'fallback', omitted: number, total: number}}
  */
-export function focusText(sections, query, options = {}) {
-  const { budgetTokens, fallbackTokens, charsPerToken } = { ...DEFAULTS, ...options }
+export function focusText(allSections, query, options = {}) {
+  const { budgetTokens, skimBudgetTokens, fallbackTokens, charsPerToken } = { ...DEFAULTS, ...options }
   const tokens = (s) => Math.ceil(s.length / charsPerToken)
+  const sections = allSections.filter(s => !isJunkSection(s))
+  const junk = allSections.length - sections.length
+  if (query && sections.length) {
+    const level = listLevel(sections, query)
+    if (level !== undefined) return skimText(sections, query, level, { skimBudgetTokens, tokens, charsPerToken, junk })
+  }
   const scores = query ? bm25Scores(sections, query) : []
   if (!query || scores.length === 0 || Math.max(...scores) === 0) {
     const full = sections.map(renderSection).join('\n\n')
     const limit = Math.floor(fallbackTokens * charsPerToken)
     const text = full.length > limit ? `${full.slice(0, limit)}\n[... texto cortado en ${fallbackTokens} tokens]` : full
-    return { text, mode: 'fallback', omitted: 0, total: sections.length }
+    return { text, mode: 'fallback', omitted: junk, total: allSections.length }
   }
   const order = scores.map((s, i) => i).sort((a, b) => scores[b] - scores[a])
   const chosen = new Set()
@@ -214,13 +281,55 @@ export function focusText(sections, query, options = {}) {
   let text = out.join('\n\n')
   const limit = Math.floor(budgetTokens * charsPerToken)
   if (text.length > limit) text = `${text.slice(0, limit)}\n[... sección cortada por presupuesto]`
-  return { text, mode: 'focus', omitted: sections.length - chosen.size, total: sections.length }
+  return { text, mode: 'focus', omitted: allSections.length - chosen.size, total: allSections.length }
+}
+
+/**
+ * List page: every item section at the list level as heading + its first SKIM_SENTENCES sentences, in page order,
+ * within skimBudgetTokens; leftover budget expands the BM25-best sections to their full text.
+ */
+function skimText(sections, query, level, { skimBudgetTokens, tokens, charsPerToken, junk }) {
+  const view = sections.map(s => (s.level === level ? `## ${s.heading}\n${firstSentences(s.body, SKIM_SENTENCES)}`.trim() : undefined))
+  const shown = new Map()
+  let used = 0
+  view.forEach((v, i) => {
+    if (v === undefined) return
+    const cost = tokens(v)
+    if (used + cost > skimBudgetTokens) return
+    shown.set(i, v)
+    used += cost
+  })
+  const scores = bm25Scores(sections, query)
+  const order = scores.map((s, i) => i).filter(i => scores[i] > 0).sort((a, b) => scores[b] - scores[a])
+  for (const i of order) {
+    const full = renderSection(sections[i])
+    const extra = tokens(full) - (shown.has(i) ? tokens(shown.get(i)) : 0)
+    if (extra <= 0 || used + extra > skimBudgetTokens) continue
+    shown.set(i, full)
+    used += extra
+  }
+  const out = []
+  let skipped = 0
+  sections.forEach((s, i) => {
+    if (shown.has(i)) {
+      if (skipped) out.push(`[... ${skipped} secciones omitidas]`)
+      skipped = 0
+      out.push(shown.get(i))
+    } else {
+      skipped++
+    }
+  })
+  if (skipped) out.push(`[... ${skipped} secciones omitidas]`)
+  let text = out.join('\n\n')
+  const limit = Math.floor(skimBudgetTokens * charsPerToken)
+  if (text.length > limit) text = `${text.slice(0, limit)}\n[... cortado por presupuesto]`
+  return { text, mode: 'skim', omitted: sections.length - shown.size + junk, total: sections.length + junk }
 }
 
 /** Sections of a fetched body: HTML is cleaned; plain text is split into paragraphs. */
 export function sectionsOfBody(body) {
   if (body.kind === 'html') return sectionsOf(cleanBlocks(body.content))
-  return body.content.split(/\n\s*\n/).map(p => p.trim()).filter(Boolean).map(p => ({ heading: '', body: p }))
+  return body.content.split(/\n\s*\n/).map(p => p.trim()).filter(Boolean).map(p => ({ heading: '', level: 0, body: p }))
 }
 
 function argsError(message) {

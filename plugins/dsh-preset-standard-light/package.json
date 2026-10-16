@@ -13,6 +13,6 @@
     }
   },
   "scripts": {
-    "test": "node --test test/web-fetch-focus.test.mjs"
+    "test": "node --test test/web-fetch-focus.test.mjs test/web-fetch-focus-lists.test.mjs"
   }
 }

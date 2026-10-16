@@ -103,6 +103,8 @@
             name: dsh-preset-standard-light/lib/web-fetch-focus.mjs
             config:
               budgetTokens: 1200
+              # list pages (5+ sibling item sections and a list cue): heading + first 2 sentences of every item
+              skimBudgetTokens: 1600
               fallbackTokens: 3000
               charsPerToken: 3.5
               timeoutMs: 20000
