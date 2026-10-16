@@ -4,8 +4,8 @@
 # @deepseek-ai/dsh-agent-preset rows, and the registry default is a config
 # field. This bundle carries the rows that
 # ~/.dsh/.agent-presets/standard-light/agent.cordis.yml mounted under 0.1.5:
-# no workflow, subagents, ralph or goals, web fetch off, and compaction by the
-# dsh-compaction-select fork (reserve-based trigger, see its README).
+# no workflow, subagents, ralph or goals, tool-web search only, web_fetch with focus (lib/web-fetch-focus.mjs),
+# and compaction by the dsh-compaction-select fork (reserve-based trigger, see its README).
 - insert:
     - id: preset-standard-light
       name: '@deepseek-ai/dsh-agent-preset'
@@ -94,6 +94,24 @@
             config:
               fetch: false
               searchTimeoutMs: 60000
+          # web_fetch(url, query?): BM25 sections of the page relevant to query within budgetTokens; without query or
+          # match, the cleaned text up to fallbackTokens. Registered in this preset's scope, so it shadows a global
+          # web_fetch (desktop host tool-web row) and gives the web profile, which has none, the same tool.
+          # 2026-10-16, 4 saved pages x 5 real queries: the 12000-char cap returned the fact in 3 of 7 cases at
+          # 3218-4535 tokens (menus, images); focus at 1200 returned it in 7 of 7 at 191-1046 tokens.
+          - id: web-fetch-focus
+            name: dsh-preset-standard-light/lib/web-fetch-focus.mjs
+            config:
+              budgetTokens: 1200
+              fallbackTokens: 3000
+              charsPerToken: 3.5
+              timeoutMs: 20000
+              maxSourceChars: 800000
 - id: agent-preset-registry
   config:
     default: standard-light
+# HTML bound per fetch for web_fetch with focus: 800000 chars, as the desktop patch sets. The provider default
+# (100000) cut colombiavisible's band list, which starts at raw char 111,386. Patch semantics replace the whole row config.
+- id: web-fetch-http
+  config:
+    maxBodyChars: 800000

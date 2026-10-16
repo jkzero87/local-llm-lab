@@ -2,13 +2,17 @@
   "name": "dsh-preset-standard-light",
   "version": "0.1.0",
   "private": true,
-  "description": "The standard-light agent preset (no workflow, subagents, ralph or goals; dsh-compaction-select) as a dsh bundle",
+  "description": "The standard-light agent preset (no workflow, subagents, ralph or goals; web_fetch with focus; dsh-compaction-select) as a dsh bundle",
   "files": [
-    "cordis.patch.yml"
+    "cordis.patch.yml",
+    "lib/web-fetch-focus.mjs"
   ],
   "dsh": {
     "bundle": {
       "patch": "cordis.patch.yml"
     }
+  },
+  "scripts": {
+    "test": "node --test test/web-fetch-focus.test.mjs"
   }
 }
