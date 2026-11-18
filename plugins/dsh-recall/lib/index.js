@@ -1,14 +1,12 @@
 import { defineTool } from "@deepseek-ai/dsh-tools";
 import { SessionSeq } from "@deepseek-ai/dsh-session";
+import { capSession } from "./cap.js";
 
 const name = "recall";
 const inject = ["tools", "tokenMeter"];
 
 const DEFAULT_MAX_CHARS = 8000;
 const MAX_SPAN = 200;
-const CAP_THRESHOLD_CHARS = 8192;
-const CAP_HEAD_CHARS = 4096;
-const CAP_TAIL_CHARS = 1024;
 
 /** Flatten a derived event message into plain text for recall output. */
 function messageToText(message) {
@@ -29,87 +27,6 @@ function messageToText(message) {
     return JSON.stringify(message);
   }
   return text;
-}
-
-/** Count Unicode code points in text; non-text blocks cost zero. */
-function measureBlocks(blocks) {
-  let chars = 0;
-  for (const block of blocks) if (block.type === "text") chars += Array.from(block.text).length;
-  return chars;
-}
-
-/**
- * Cap oversized tool results on the surface, shadowing the originals so
- * recall can restore them. Mirrors the stock tool-result pruner.
- * @param ctx - plugin context providing the injected token meter.
- * @param session - session whose current surface is rewritten.
- * @param exempt - tool names whose results are never capped.
- */
-function capSession(ctx, session, exempt) {
-  const toolNames = new Map();
-  if (exempt.size > 0) {
-    for (const event of session.snapshotEvents()) {
-      if (event?.type === "tool/call") toolNames.set(event.data.callId, event.data.name);
-    }
-  }
-  const candidates = [];
-  for (const seq of [...session.surface.nodes]) {
-    const event = session.eventAt(seq);
-    if (event?.type === "tool/result") candidates.push({ seq, event });
-  }
-  for (const { seq, event } of candidates) {
-    // V4 (dsh 0.1.7): role "tool" with the result blocks directly in content.
-    // V3 (dsh 0.1.5): role "user" wrapping them in one tool-result block.
-    const original = event.data.message;
-    const wrapped = original.role !== "tool";
-    const result = wrapped ? original.content[0] : undefined;
-    const blocks = wrapped ? result.content : original.content;
-    if (!Array.isArray(blocks)) continue;
-    const callId = original.toolCallId ?? result?.toolCallId ?? result?.callId;
-    if (exempt.has(toolNames.get(callId))) continue;
-    const totalChars = measureBlocks(blocks);
-    if (totalChars <= CAP_THRESHOLD_CHARS) continue;
-    const removed = totalChars - CAP_HEAD_CHARS - CAP_TAIL_CHARS;
-    const removedStart = CAP_HEAD_CHARS;
-    const removedEnd = totalChars - CAP_TAIL_CHARS;
-    const replaced = [];
-    let consumed = 0;
-    let markerInserted = false;
-    for (const block of blocks) {
-      if (block.type !== "text") {
-        replaced.push(block);
-        continue;
-      }
-      const points = Array.from(block.text);
-      const blockStart = consumed;
-      const blockEnd = blockStart + points.length;
-      const headEnd = Math.min(points.length, Math.max(0, removedStart - blockStart));
-      const tailStart = Math.min(points.length, Math.max(0, removedEnd - blockStart));
-      const marker =
-        blockStart < removedEnd && blockEnd > removedStart && !markerInserted
-          ? `\n\n[... ${removed} characters removed. call recall with startSeq=${seq} endSeq=${seq} for the full original ...]\n\n`
-          : "";
-      if (marker.length > 0) markerInserted = true;
-      const text = points.slice(0, headEnd).join("") + marker + points.slice(tailStart).join("");
-      if (text.length > 0) replaced.push({ ...block, text });
-      consumed = blockEnd;
-    }
-    if (!markerInserted) continue;
-    const charsAfter = measureBlocks(replaced);
-    if (charsAfter >= totalChars) continue;
-    const message = wrapped
-      ? { ...original, content: [{ ...result, content: replaced }] }
-      : { ...original, content: replaced };
-    session.append("compaction/prune", {
-      shadowedRange: { start: seq, end: seq },
-      shadowedSeqs: [seq],
-      shadowedTokenCount: ctx.tokenMeter.estimateMessage(original),
-    });
-    session.append("tool/result", { ...event.data, message }, {
-      surfaceOp: { op: "replace", startSeq: seq, endSeq: seq },
-      sourceEventSeqs: [seq],
-    });
-  }
 }
 
 function apply(ctx, config) {
@@ -302,7 +219,7 @@ function apply(ctx, config) {
     }, "dsh-recall: recall and recall_index tools");
   ctx.on("agent/pre-step", async ({ agent, signal }, next) => {
     if (!signal.aborted) {
-      try { capSession(ctx, agent.session, capExempt); }
+      try { capSession(ctx.tokenMeter, agent.session, capExempt); }
       catch (error) { ctx.logger.warn(`recall cap failed: ${error.message}; continuing`); }
     }
     return next();
