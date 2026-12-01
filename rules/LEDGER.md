@@ -1,0 +1,61 @@
+# Rules ledger
+
+Rule of change: a rule enters a model profile only after a failure seen in a real session of that model (session id + date). It leaves when a real session shows it hurts. BASE holds only facts about this machine and how Juan works. Prefer a mechanical fix (plugin, launcher flag, script) over a rule; when a mechanical fix exists, the rule goes.
+
+Layers: BASE = `~/.dsh/AGENTS.md` (every model). INKLING = desktop suffix of preset "Standard Light · Inkling" (`standard-light`). 27B = desktop suffix of preset "Standard Light · 27B" (`standard-light-27b`). Both presets live in `plugins/dsh-preset-standard-light/cordis.patch.yml`. REPO = `~/es-reasoning-finetune/AGENTS.md`. Origins marked "not recorded" predate this ledger: the commit or backup that introduced the rule does not name the session.
+
+## Active
+
+| id | layer | text | origin | status |
+|---|---|---|---|---|
+| B1 | BASE | Never stop, restart or reconfigure the serving model server (:8093 Basalt, :8092 llama-server); never run chao, manifiestate* or benchmark scripts. | global AGENTS.md rule 11 (pre-2026-12-01); failure not recorded | active |
+| B2 | BASE | Never git push, never git commit -a/-am, never delete files the task does not name. | preset rule 20 (7474a37, 2026-12-01, Inkling); es-reasoning-finetune rule 4 | active |
+| B3 | BASE | dsh gives no date: run date before using one. | preset rule 15 (7474a37, 2026-12-01, Inkling) | active |
+| B4 | BASE | /tmp is private per call; temporary files go to scratch/ in the workspace. | global rules 15 and 18 (audit 2026-11-26) | active |
+| B5 | BASE | Long-lived processes use run_in_background; nohup or & does not survive. | global rule 14 (pre-2026-12-01) | active |
+| B6 | BASE | Out-of-workspace or network commands: no pipes, redirect to a workspace file so sandbox denials show. | global rule 16 (pre-2026-12-01) | active |
+| B7 | BASE | systemctl --user does not work in the sandbox; use journalctl --user -u <unit>. | global rule 12 (pre-2026-12-01) | active |
+| B8 | BASE | Past sessions are searchable with library_search / library_open; search first when continuing work. | global AGENTS.md library paragraph (pre-2026-12-01) | active |
+| B9 | BASE | The project AGENTS.md is injected at session start; its rules win for that project. | preset rule 15 (2e57b3a, 2026-12-01, Inkling) | active |
+| B10 | BASE | Do only what the task asks, change only named files, no cleanup or whole-file sed -i; commit explicit paths, show git show --stat HEAD. | preset rule 20 (7474a37, 2026-12-01, Inkling) | active |
+| B11 | BASE | Output or count differs from expected: STOP and report command, expected, actual; never adapt the expected value. | preset rule 21 (7474a37, 2026-12-01, Inkling); es-reasoning-finetune rule 6 | active |
+| B12 | BASE | Every number comes from a command shown next to it; no mental arithmetic or rounding. | es-reasoning-finetune rule 5; preset Aritmética rule (c8d6b3d, 2026-10-19) | active |
+| B13 | BASE | World facts: look them up, cite only opened URLs, mark the rest (sin verificar). | global rules 1, 2, 23 (pre-2026-12-01) | active |
+| B14 | BASE | Large files/outputs: grep, sed -n, head, tail; never more than ~200 lines into the conversation. | global rules 3, 17, 22 (pre-2026-12-01) | active |
+| B15 | BASE | User sees only the final reply: copy shown output exactly or give path + lines; never claim it was shown; cut tool results are re-run, never rebuilt (NOT SEEN). | preset rules 16, 17 (7474a37, 2026-12-01, Inkling) | active |
+| B16 | BASE | Report with the task's step numbers, one line per step with proof; never mark prepared or verified work as done. | preset rule 18 (7474a37, 2026-12-01, Inkling); es-reasoning-finetune "Cómo informar" | active |
+| I1 | INKLING | Before trusting a count or search over a log, check whether your own commands or the task text can match; filter to the record type before counting. | preset rule 19 (7474a37, 2026-12-01, Inkling, self-matching count); session id not recorded | active |
+| W1 | 27B | Answers from web_search/web_fetch: every number, date, name from tool output; own knowledge marked (sin fuente); say what was not covered. | a93bfac (2026-10-13); failure not recorded | active |
+| W2 | 27B | Do not use tools or write files the task excluded; if allowed tools cannot do it, stop and say so. | 5f3af68 (2026-10-13); failure not recorded | active |
+| A1 | 27B | Aritmética: every computed figure via a tool with the command shown; same units before operating. | c8d6b3d, 3e7f422 (2026-10-19); failure not recorded | active |
+| V1-V14 | 27B | VERIFICAR ANTES DE CONCLUIR checklist (units, user facts win, absence is not proof, log context, final-state review, goal-driven advice, sourced data, suspect own method, cross-check, Wayland modes, binary formats by spec, 10-minute stall, stop by name, step-by-step closing). | d8902f9 (2026-11-30, live since 2026-10-20); failures not recorded | active |
+| G1 | 27B | Search before asserting current facts. | global rule 1 (pre-2026-12-01) | active |
+| G2 | 27B | Cite only URLs seen this session; never guess a URL. | global rule 2 (pre-2026-12-01) | active |
+| G2b | 27B | Open pages only when needed; web_fetch with a query; lists come from fetched pages. | global rule 2b (pre-2026-12-01) | active |
+| G3 | 27B | Never bulk-read (>~200 lines or ~1 MB). | global rule 3 (pre-2026-12-01) | active |
+| G4 | 27B | Scan with scripts over more than three files; print aggregates. | global rule 4 (pre-2026-12-01) | active |
+| G5 | 27B | Cap every unpredictable output with head/tail. | global rule 5 (pre-2026-12-01) | active |
+| G6 | 27B | Recheck own files with ls -l, grep -n, sed -n ranges. | global rule 6 (pre-2026-12-01) | active |
+| G7 | 27B | Plan in five lines or ask to split. | global rule 7 (pre-2026-12-01) | active |
+| G8 | 27B | Persist deliverable parts to files as they are done. | global rule 8 (pre-2026-12-01) | active |
+| G9 | 27B | Keep the todo_write list true; rebuild after a checkpoint. | global rule 9 (pre-2026-12-01) | active |
+| G10 | 27B | When corrected, re-audit the whole answer. | global rule 10 (pre-2026-12-01) | active |
+| G20 | 27B | "hipótesis sin verificar" in a task: verify with data first and report. | global rule 20 (audit 2026-11-26) | active |
+| G21 | 27B | Long command output to a scratch/ file, then tail/grep/wc. | global rule 21 (pre-2026-12-01) | active |
+| G22 | 27B | Read big files in ranges after grep -n. | global rule 22 (pre-2026-12-01) | active |
+| G23 | 27B | Look up uncertain facts with tools; this model is weaker at recall. | global rule 23 (pre-2026-12-01) | active |
+| R1 | REPO | Solo CPU: no GPU and nothing that uses it. | es-reasoning-finetune AGENTS.md rule 1 | active |
+| R2 | REPO | Never start or stop servers; never kill processes. | es-reasoning-finetune AGENTS.md rule 2 | active |
+| R3 | REPO | results/plan.md is append-only for given amendment text; no edits to generated files; no deletes without exact paths. | es-reasoning-finetune AGENTS.md rule 7 | active |
+| R4 | REPO | Do not invent conclusion text; scripts write it. | es-reasoning-finetune AGENTS.md rule 8 | active |
+
+## Archived
+
+| id | layer | text | origin | status |
+|---|---|---|---|---|
+| P15-P18, P20, P21 | desktop prompt (all models) | Preset rules 15-18, 20, 21 of 2026-12-01 (date and AGENTS.md at start, paste for real, no reconstruction, step numbers, write scope, STOP). | 7474a37, 2e57b3a (2026-12-01, Inkling) | archived 2026-12-01: moved to BASE (B2, B3, B9, B10, B11, B15, B16) |
+| P19 | desktop prompt (all models) | Self-matching count check. | 7474a37 (2026-12-01, Inkling) | archived 2026-12-01: moved to INKLING I1 |
+| OG11b | global | Stay inside the workspace; no links, installs or writes outside it. | global rule 11b (pre-2026-12-01) | archived 2026-12-01: not carried into BASE or 27B |
+| OG13 | global | The serving model is Inkling 2 Mini on Basalt :8093, 131072 context; :8092 is the backup. | global rule 13 (pre-2026-12-01) | archived 2026-12-01: model-specific fact, not in BASE |
+| OG19 | global | PR body: use gh api PATCH, not gh pr edit --body. | global rule 19 (audit 2026-11-26) | archived 2026-12-01: not carried into BASE or 27B |
+| OR3-OR6, OR9, ORinf | REPO | es-reasoning-finetune rules 3 (ports), 4 (push), 5 (numbers), 6 (STOP), 9 (tasks from Juan) and "Cómo informar". | es-reasoning-finetune AGENTS.md before 2026-12-01 | archived 2026-12-01: covered by BASE (B1, B2, B12, B11, B10, B16) |
