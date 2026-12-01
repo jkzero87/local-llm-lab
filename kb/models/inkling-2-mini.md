@@ -26,6 +26,27 @@ llama-server -m Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf -md dspark-Inkling-2-Mini-Q8_0
 
 Acceptance (ISTA drafter): marker ~65–72%, code ~58–68%, prose ~47%.
 
+### Text-mode ceiling, drafter length, sampling (2026-11-30, `notes/2026-11-30-inkling-text-ctx.md`)
+
+| Text config (no mmproj, ISTA DSpark on GPU) | VRAM load / peak (MiB) | Prefill (marker) | Gen (marker) | Survived | Certified |
+|---|---|---|---|---|---|
+| c131072 -ub 64 (current script) | 14,411 / 14,531 | ~621 | 88–97 | yes | yes |
+| **c163840 -ub 64** | 15,295 / 15,415 | ~620 | 93–97 | yes, 2/2 | **yes** |
+| c196608 -ub 64 | — | — | — | no (load: drafter compute buffer 795 MiB, "failed to create MTP context") | — |
+| c196608 -ub 32 | — | — | — | no (same, 781 MiB) | — |
+
+Prefill does not drop between 131072 and 163840 at the same -ub; above 163840 the limit is the drafter's own compute buffer, which -ub 32 does not shrink enough.
+
+| `--spec-draft-n-max` (c131072 -ub 64, 1 request each) | Code gen / acc | Prose gen / acc |
+|---|---|---|
+| **2** | **99.4 t/s / 68%** | **94.8 t/s / 58%** |
+| 3 (default) | 94.6 / 54% | 77.6 / 36% |
+| 5 | 94.2 / 48% | 72.2 / 30% |
+
+Sampling: the official `generation_config.json` sets only `temperature: 1.0`; the model card gives no other values (it warns of reasoning loops and recommends output-token and turn limits). The GSQ GGUF carries temp 1.0, top_k 50, top_p 1.0, min_p 0, and llama-server uses them (`/props`), i.e. the official behaviour. Marker ×3: defaults 2/3 at 88–97 t/s; top_k 0 2/3 at 76–80 t/s (lower acceptance) → keep the defaults. Marker accuracy across all GSQ runs on 2026-11-30: 32/36, every miss answering "5".
+
+**Proposed text line (not applied; Juan decides):** `-c 163840 -ub 64 --spec-draft-n-ubatch 64 --spec-draft-n-max 2`, rest as the current script. Matching dsh entry: `contextWindow: 163840`, `maxTokens: 159744`. Caveats: n-max 2 was measured at c131072 with one request per workload; c163840 leaves ~900 MiB of the 16,311 MiB card free and is text-only (vision at c163840 not tested).
+
 ## Quants tried (2026-11-30) — why GSQ IQ3_S won
 
 | Quant | Size | Fits on 16 GB? | Best result | Verdict |
@@ -56,5 +77,5 @@ Read: tie on quality (tasks too easy to separate). Inkling generates ~1.7× fast
 
 ## Open
 
-- Daily-work benchmark (real dsh tasks T1/T2 replayed from logs: 27B C1 vs Inkling at effort 0.7 / 0.9 / 0.2 = C2 / C3 / C4, all Inkling configs at c131072 -ub 64; the c65536 variant belonged to T3, which was skipped) — in progress, results in `notes/2026-11-30-dailywork-bench.md`.
+- Daily-work benchmark (real dsh tasks T1/T2 replayed from logs, `notes/2026-11-30-dailywork-bench.md`): done — 8/8 PASS; Inkling 3.7 min total at effort 0.7 / 0.9 / 0.2 vs 14.4 min for the 27B; effort levels indistinguishable; T3 (long task with compaction) skipped, so long sessions and c65536 vs c131072 remain unmeasured.
 - Alternative engines (Basalt) — only if llama.cpp loses on real work.
