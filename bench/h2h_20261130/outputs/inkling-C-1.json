@@ -1,0 +1,39 @@
+{
+ "choices": [
+  {
+   "finish_reason": "stop",
+   "index": 0,
+   "message": {
+    "role": "assistant",
+    "content": "```python\nfrom datetime import datetime\nfrom statistics import median\n\ndef median_resolution_days(issues: list[dict]) -> dict[str, float]:\n    by_status = {}\n\n    for issue in issues:\n        created_str = issue.get(\"created\")\n        resolution_str = issue.get(\"resolutiondate\")\n        status = issue.get(\"status\")\n\n        if not created_str or not resolution_str or status is None:\n            continue\n\n        created = datetime.fromisoformat(created_str.replace(\"Z\", \"+00:00\"))\n        resolution = datetime.fromisoformat(resolution_str.replace(\"Z\", \"+00:00\"))\n\n        days = (resolution - created).total_seconds() / 86400\n        by_status.setdefault(status, []).append(days)\n\n    return {status: median(values) for status, values in by_status.items()}\n```",
+    "reasoning_content": "We need answer with only one python code block. Need write function. Need be careful with types ISO-8601 strings parse. Python list[dict], dict[str,float]. Median calculation. Need handle ISO-8601 maybe with Z. Use datetime.fromisoformat in py3.11 handles Z, but for compatibility use fromisoformat with replace Z to +00:00. Issues dict may have keys 'status','created','resolutiondate'. Ignore issues without resolutiondate. Also require created? \"for issues that have both dates\" so both created and resolutiondate. Return per status median of (resolutiondate - created) in days. Sort dates. For even median average of two middle. Need only python code block no explanation. Ensure no extra text outside block. Code block can include imports and function. Maybe use statistics.median. Need robust parse: fromisoformat expects naive or aware; subtract requires same tz-awareness. If datetimes naive vs aware mismatch error. Could parse and if aware convert? Simpler parse via fromisoformat after replacing Z; use datetime. Then difference days = (res-created).total_seconds()/86400. If dates mixed naive/aware, subtraction errors. Could normalize naive as UTC? Avoid complexity. Many coding tasks expect simple implementation.\n\nUse statistics.median. Return dict. statuses from issues with both dates. Issues without resolutiondate ignore. If issue lacks status? maybe key needed; could skip? Requirement per status; if missing status cannot group. Could use issue.get('status','unknown')? Better ignore issues missing status? They have dates but no status. Not specified. Use issue.get('status') and if None skip? Could group None. Better use status = issue.get('status'); if status is None: continue. But maybe status always present. Code tidy.\n\nType hints: from datetime import datetime, date? ISO-8601 strings could be date-only? fromisoformat handles date strings too returning datetime? datetime.fromisoformat('2024-01-01') returns datetime(2024,1,1,0,0). Good.\n\nPotential timezone handling: If one naive one aware, error. Could normalize by making naive as aware UTC? But changing semantics. Keep simple.\n\nNeed final only code block. Ensure no markdown extra."
+   }
+  }
+ ],
+ "created": 1796086644,
+ "model": "/home/jkzero/models/Inkling-2-Mini/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
+ "system_fingerprint": "b12868-3e23348af",
+ "object": "chat.completion",
+ "usage": {
+  "completion_tokens": 757,
+  "prompt_tokens": 85,
+  "total_tokens": 842,
+  "prompt_tokens_details": {
+   "cached_tokens": 0
+  }
+ },
+ "id": "chatcmpl-LCe1eArSBVadvMQQ0DUJD77VSCptnw0Q",
+ "timings": {
+  "cache_n": 0,
+  "prompt_n": 85,
+  "prompt_ms": 228.883,
+  "prompt_per_token_ms": 2.692741176470588,
+  "prompt_per_second": 371.3687779345779,
+  "predicted_n": 757,
+  "predicted_ms": 8803.289,
+  "predicted_per_token_ms": 11.64456216931217,
+  "predicted_per_second": 85.87699438244047,
+  "draft_n": 987,
+  "draft_n_accepted": 427
+ }
+}

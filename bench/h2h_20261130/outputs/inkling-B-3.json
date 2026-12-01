@@ -1,0 +1,39 @@
+{
+ "choices": [
+  {
+   "finish_reason": "stop",
+   "index": 0,
+   "message": {
+    "role": "assistant",
+    "content": "```python\nfrom dataclasses import dataclass\nfrom typing import Optional\n\n\n@dataclass\nclass Issue:\n    key: str\n    summary: str\n    status: str\n    created: Optional[str]\n    resolutiondate: Optional[str]\n    comments: list[dict[str, str]]\n\n\ndef parse_issue(d: dict) -> Issue:\n    def _opt_str(v) -> Optional[str]:\n        if v is None:\n            return None\n        s = str(v).strip()\n        return s if s else None\n\n    comments = []\n    for c in d.get(\"comments\") or []:\n        if not isinstance(c, dict):\n            continue\n        comments.append({\n            \"author\": str(c.get(\"author\") or \"\"),\n            \"body\": str(c.get(\"body\") or \"\"),\n        })\n\n    return Issue(\n        key=str(d.get(\"key\") or \"\"),\n        summary=str(d.get(\"summary\") or \"\"),\n        status=str(d.get(\"status\") or \"\"),\n        created=_opt_str(d.get(\"created\")),\n        resolutiondate=_opt_str(d.get(\"resolutiondate\")),\n        comments=comments,\n    )\n```",
+    "reasoning_content": "The user wants a Python function parse_issue(d: dict) -> Issue that parses an Apache JIRA issue JSON into a dataclass Issue with type hints. Fields: key, summary, status, created, resolutiondate, comments[]. created/resolutiondate ISO-8601 strings or None; comments is list of {author, body}. Return only one python code block.\n\nNeed produce code block only. Need infer Issue type. We can define dataclass Issue with fields key:str, summary:str, status:str, created:str|None, resolutiondate:str|None, comments:list[Comment]. Comments list of {author, body}; maybe parse into Comment dataclass or dict? User says dataclass Issue; comments is a list of {author, body}. Could keep comments: list[dict] with type hints? They specifically say parses ... into a dataclass Issue with type hints. comments is a list of {author, body}. Safest: define Comment dataclass too and Issue.comments: list[Comment]. But says comments is a list of {author, body} maybe comments entries are dicts. Could parse into Comment dataclass with author/body; that's reasonable. Need handle missing fields? Parse JSON; use .get. For comments, handle missing/None. Normalize created/resolutiondate: strip or None? Keep strings or None. Maybe if value == \"\" convert None. Key maybe d.get(\"key\",\"\")? Better raise? Requirement just write function. Need robust but simple.\n\nNeed return only one python code block. No extra text. Use from dataclasses import dataclass\nfrom typing import Optional, List maybe py3.10 union. To be compatible use Optional. ISO-8601 strings: no need validate. Could add type hints.\n\nCode:\nfrom dataclasses import dataclass\n\n@dataclass(frozen=True)\nclass Comment:\n    author: str\n    body: str\n\n@dataclass\nclass Issue:\n    key: str\n    summary: str\n    status: str\n    created: Optional[str]\n    resolutiondate: Optional[str]\n    comments: List[Comment]\n\ndef parse_issue(d: dict) -> Issue:\n    comments = []\n    for c in d.get(\"comments\") or []:\n        if not isinstance(c, dict):\n            continue\n        comments.append(Comment(author=str(c.get(\"author\") or \"\"), body=str(c.get(\"body\") or \"\")))\n    return Issue(\n        key=str(d.get(\"key\") or \"\"),\n        summary=str(d.get(\"summary\") or \"\"),\n        status=str(d.get(\"status\") or \"\"),\n        created=_opt_str(d.get(\"created\")),\n        resolutiondate=_opt_str(d.get(\"resolutiondate\")),\n        comments=comments,\n    )\n\nNeed import Optional, List. If comments can be list of dicts, maybe no Comment dataclass because user said comments list of {author, body}; dataclass Issue can have comments: list[dict[str,str]] parsed. But type hints: comments: list[dict[str, str]]. That exactly matches {author, body}. However parse into Issue dataclass, comments list of {author, body}. Could avoid extra class. But if we use dict, type hint dict[str,str] with only author/body? Can't enforce exactly. Dict is acceptable.\n\nWhat does Apache JIRA issue JSON look like? In some datasets, fields: key, summary, status, created, resolutiondate, comments[]. Comments entries could be {author: ..., body: ...}. parse_issue returns Issue. Likely expected dataclass:\n\n@dataclass\nclass Issue:\n    key: str\n    summary: str\n    status: str\n    created: str | None\n    resolutiondate: str | None\n    comments: list[dict[str, str]]\n\ndef parse_issue(d): ...\n    created = d.get('created')\n    if created == \"\": created = None\n    comments = [{'author': str(c.get('author','')), 'body': str(c.get('body',''))} for c in d.get('comments') or []]\n\nNeed decide. Since prompt says \"comments is a list of {author, body}\", I'd represent comments as list[dict[str, str]] rather than Comment dataclass. That is exact. Use type hints. Could use `list[dict[str, str]]` requires py3.9+. Fine. Use `Optional` for created.\n\nNeed only one python code block. Ensure no explanation. Include `from __future__ import annotations`? not necessary. Python 3.10 syntax `str | None` OK. Maybe use typing for compatibility. \"Apache JIRA\" maybe in Python code. Good.\n\nNeed handle status might be dict in real JIRA (status: {name:...}), but prompt says fields: key, summary, status, created, resolutiondate, comments[] and status likely string. Don't overcomplicate.\n\nFinal only code block."
+   }
+  }
+ ],
+ "created": 1796086634,
+ "model": "/home/jkzero/models/Inkling-2-Mini/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
+ "system_fingerprint": "b12868-3e23348af",
+ "object": "chat.completion",
+ "usage": {
+  "completion_tokens": 1514,
+  "prompt_tokens": 95,
+  "total_tokens": 1609,
+  "prompt_tokens_details": {
+   "cached_tokens": 0
+  }
+ },
+ "id": "chatcmpl-JVY63pebxFAnos8HWSZTGWhznkH0rz7x",
+ "timings": {
+  "cache_n": 0,
+  "prompt_n": 95,
+  "prompt_ms": 243.522,
+  "prompt_per_token_ms": 2.5633894736842104,
+  "prompt_per_second": 390.1084912246121,
+  "predicted_n": 1514,
+  "predicted_ms": 14713.756,
+  "predicted_per_token_ms": 9.72488830138797,
+  "predicted_per_second": 102.8289445604508,
+  "draft_n": 1611,
+  "draft_n_accepted": 976
+ }
+}

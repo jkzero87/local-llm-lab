@@ -1,0 +1,1 @@
+Write a Python function parse_issue(d: dict) -> Issue that parses an Apache JIRA issue JSON (fields: key, summary, status, created, resolutiondate, comments[]) into a dataclass Issue with type hints. created/resolutiondate are ISO-8601 strings or None; comments is a list of {author, body}. Return only one python code block.

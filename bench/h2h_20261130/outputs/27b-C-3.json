@@ -1,0 +1,39 @@
+{
+ "choices": [
+  {
+   "finish_reason": "stop",
+   "index": 0,
+   "message": {
+    "role": "assistant",
+    "content": "```python\nfrom datetime import datetime\nfrom statistics import median\n\n\ndef median_resolution_days(issues: list[dict]) -> dict[str, float]:\n    durations_by_status: dict[str, list[float]] = {}\n\n    for issue in issues:\n        created_str = issue.get(\"created\")\n        resolution_str = issue.get(\"resolutiondate\")\n        status = issue.get(\"status\")\n\n        if not created_str or not resolution_str or status is None:\n            continue\n\n        created = datetime.fromisoformat(created_str)\n        resolved = datetime.fromisoformat(resolution_str)\n        days = (resolved - created).total_seconds() / 86400.0\n\n        durations_by_status.setdefault(status, []).append(days)\n\n    return {status: median(durations) for status, durations in durations_by_status.items()}\n```",
+    "reasoning_content": "The user wants a Python function that:\n1. Takes a list of dicts (issues)\n2. Each issue has \"created\" and optionally \"resolutiondate\" as ISO-8601 strings\n3. For issues that have both dates, compute (resolutiondate - created) in days\n4. Group by \"status\" field\n5. Return a dict mapping status -> median of those durations in days\n6. Ignore issues without resolutiondate\n7. Return only one python code block\n\nLet me think about edge cases:\n- Issues without \"resolutiondate\" key or with None value should be ignored\n- Issues without \"created\" should also be ignored (need both dates)\n- ISO-8601 strings - use datetime.fromisoformat()\n- Median calculation - use statistics.median\n- The \"status\" field - I'll assume it's a key in the dict\n\nLet me write this:\n\n```python\nfrom datetime import datetime\nfrom statistics import median\n\ndef median_resolution_days(issues: list[dict]) -> dict[str, float]:\n    durations_by_status: dict[str, list[float]] = {}\n    \n    for issue in issues:\n        created_str = issue.get(\"created\")\n        resolution_str = issue.get(\"resolutiondate\")\n        status = issue.get(\"status\")\n        \n        if not created_str or not resolution_str or not status:\n            continue\n        \n        created = datetime.fromisoformat(created_str)\n        resolved = datetime.fromisoformat(resolution_str)\n        \n        days = (resolved - created).total_seconds() / 86400\n        \n        if status not in durations_by_status:\n            durations_by_status[status] = []\n        durations_by_status[status].append(days)\n    \n    return {status: median(durations) for status, durations in durations_by_status.items()}\n```\n\nThis looks good. Let me make sure:\n- It handles missing keys gracefully with .get()\n- It computes days as a float (total_seconds / 86400)\n- It groups by status\n- It uses statistics.median\n- Returns dict[str, float]\n- Only one code block as requested\n"
+   }
+  }
+ ],
+ "created": 1796086464,
+ "model": "/home/jkzero/models/Qwen3.8-27B-GSQ/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf",
+ "system_fingerprint": "b10751-3466812d1",
+ "object": "chat.completion",
+ "usage": {
+  "completion_tokens": 637,
+  "prompt_tokens": 77,
+  "total_tokens": 714,
+  "prompt_tokens_details": {
+   "cached_tokens": 0
+  }
+ },
+ "id": "chatcmpl-TCOgTBtUlbK59LQWR2RWVHyh93MFtdAI",
+ "timings": {
+  "cache_n": 0,
+  "prompt_n": 77,
+  "prompt_ms": 255.746,
+  "prompt_per_token_ms": 3.3213766233766235,
+  "prompt_per_second": 301.07997779046394,
+  "predicted_n": 637,
+  "predicted_ms": 11073.407,
+  "predicted_per_token_ms": 17.411017295597482,
+  "predicted_per_second": 57.434897859348986,
+  "draft_n": 564,
+  "draft_n_accepted": 451
+ }
+}

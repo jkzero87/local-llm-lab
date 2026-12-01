@@ -1,0 +1,39 @@
+{
+ "choices": [
+  {
+   "finish_reason": "stop",
+   "index": 0,
+   "message": {
+    "role": "assistant",
+    "content": "```python\nfrom dataclasses import dataclass, field\nfrom datetime import datetime\nfrom typing import Optional\n\n\n@dataclass\nclass Comment:\n    author: str\n    body: str\n\n\n@dataclass\nclass Issue:\n    key: str\n    summary: str\n    status: str\n    created: Optional[datetime]\n    resolutiondate: Optional[datetime]\n    comments: list[Comment] = field(default_factory=list)\n\n\ndef _parse_iso8601(value: str | None) -> Optional[datetime]:\n    \"\"\"Parse an ISO-8601 string (possibly with trailing 'Z') into a datetime.\"\"\"\n    if value is None:\n        return None\n    # Python < 3.11 fromisoformat does not accept a trailing 'Z'\n    if value.endswith(\"Z\"):\n        value = value[:-1] + \"+00:00\"\n    return datetime.fromisoformat(value)\n\n\ndef parse_issue(d: dict) -> Issue:\n    \"\"\"Parse a JIRA issue JSON dict into an Issue dataclass.\"\"\"\n    comments = [\n        Comment(author=c[\"author\"], body=c[\"body\"])\n        for c in d.get(\"comments\", [])\n    ]\n    return Issue(\n        key=d[\"key\"],\n        summary=d[\"summary\"],\n        status=d[\"status\"],\n        created=_parse_iso8601(d.get(\"created\")),\n        resolutiondate=_parse_iso8601(d.get(\"resolutiondate\")),\n        comments=comments,\n    )\n```",
+    "reasoning_content": "The user wants a Python function that parses a JIRA issue JSON dictionary into a dataclass. Let me think about what's needed:\n\n1. A dataclass `Issue` with type hints\n2. Fields: key (str), summary (str), status (str), created (Optional[datetime]), resolutiondate (Optional[datetime]), comments (list of Comment dataclass or list of dicts)\n3. The function `parse_issue(d: dict) -> Issue`\n4. `created` and `resolutiondate` are ISO-8601 strings or None\n5. `comments` is a list of `{author, body}`\n\nI should:\n- Create a `Comment` dataclass for the comment entries\n- Create an `Issue` dataclass\n- Parse ISO-8601 strings using `datetime.fromisoformat()` (Python 3.7+ handles most ISO-8601, but JIRA often appends 'Z' for UTC which needs handling in Python 3.11+; for broader compatibility I could handle the 'Z' suffix)\n- Handle None values for created/resolutiondate\n- Parse the comments list\n\nLet me think about the ISO-8601 parsing. JIRA dates look like \"2023-01-15T10:30:00.000+0100\" or \"2023-01-15T10:30:00.000Z\". In Python 3.11+, `datetime.fromisoformat()` handles 'Z'. For earlier versions, I might need to replace 'Z' with '+00:00'. I'll handle that.\n\nLet me structure:\n\n```python\nfrom dataclasses import dataclass\nfrom datetime import datetime\nfrom typing import Optional\n\n@dataclass\nclass Comment:\n    author: str\n    body: str\n\n@dataclass\nclass Issue:\n    key: str\n    summary: str\n    status: str\n    created: Optional[datetime]\n    resolutiondate: Optional[datetime]\n    comments: list[Comment]\n\ndef parse_issue(d: dict) -> Issue:\n    ...\n```\n\nFor the ISO-8601 parsing, I'll write a helper that handles the 'Z' suffix for pre-3.11 compatibility.\n\nLet me write clean, complete code in one block.\n"
+   }
+  }
+ ],
+ "created": 1796086420,
+ "model": "/home/jkzero/models/Qwen3.8-27B-GSQ/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf",
+ "system_fingerprint": "b10751-3466812d1",
+ "object": "chat.completion",
+ "usage": {
+  "completion_tokens": 845,
+  "prompt_tokens": 87,
+  "total_tokens": 932,
+  "prompt_tokens_details": {
+   "cached_tokens": 0
+  }
+ },
+ "id": "chatcmpl-TdQ95e6BnZKxxAEoAbUM6KyVpxb9ousX",
+ "timings": {
+  "cache_n": 0,
+  "prompt_n": 87,
+  "prompt_ms": 267.896,
+  "prompt_per_token_ms": 3.079264367816092,
+  "prompt_per_second": 324.75288918087614,
+  "predicted_n": 845,
+  "predicted_ms": 15208.19,
+  "predicted_per_token_ms": 18.01918246445498,
+  "predicted_per_second": 55.496413445650006,
+  "draft_n": 774,
+  "draft_n_accepted": 589
+ }
+}

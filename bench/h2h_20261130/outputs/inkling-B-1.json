@@ -1,0 +1,39 @@
+{
+ "choices": [
+  {
+   "finish_reason": "stop",
+   "index": 0,
+   "message": {
+    "role": "assistant",
+    "content": "```python\nfrom dataclasses import dataclass\nfrom typing import List, Optional\n\n\n@dataclass\nclass Comment:\n    author: str\n    body: str\n\n\n@dataclass\nclass Issue:\n    key: str\n    summary: str\n    status: str\n    created: Optional[str]\n    resolutiondate: Optional[str]\n    comments: List[Comment]\n\n\ndef parse_issue(d: dict) -> Issue:\n    comments = []\n    for c in d.get(\"comments\") or []:\n        comments.append(\n            Comment(\n                author=c.get(\"author\", \"\"),\n                body=c.get(\"body\", \"\"),\n            )\n        )\n\n    return Issue(\n        key=d.get(\"key\", \"\"),\n        summary=d.get(\"summary\", \"\"),\n        status=d.get(\"status\", \"\"),\n        created=d.get(\"created\"),\n        resolutiondate=d.get(\"resolutiondate\"),\n        comments=comments,\n    )\n```",
+    "reasoning_content": "The user wants a Python function parse_issue(d: dict) -> Issue that parses an Apache JIRA issue JSON into a dataclass Issue. They want only one python code block. Need to infer Issue dataclass fields. Fields: key, summary, status, created, resolutiondate, comments[]. comments are list of {author, body}. Created/resolutiondate ISO-8601 strings or None.\n\nNeed design: dataclass Issue with key: str, summary: str, status: str, created: str | None, resolutiondate: str | None, comments: list[Comment]? They said comments is a list of {author, body}. Could make Comment dataclass too or list of dicts. The prompt: \"into a dataclass Issue with type hints. created/resolutiondate are ISO-8601 strings or None; comments is a list of {author, body}.\" So likely Issue dataclass includes comments: list[dict] or a Comment dataclass. \"with type hints\" — I'll add a Comment dataclass and use it. But they said comments is a list of {author, body} — a comment dataclass with author and body satisfies that shape. Return only one python code block.\n\nImplementation: d.get for robustness. Comments: for c in d.get(\"comments\", []) or d.get(\"comments\") or []: Comment(author=c.get(\"author\"), body=c.get(\"body\", \"\")). The JSON fields given: key, summary, status, created, resolutiondate, comments[]. Actually in real Jira, comments are under fields.comment with author.emailAddress etc, but prompt simplified. Use d[\"key\"] etc? Better use d.get with defaults? Parse likely expects exact. Use d.get(\"key\",\"\") etc. For created/resolutiondate keep as str or None.\n\nOne code block only, no prose. Ensure code block contains dataclass and function. Use typing Optional, List. Use modern annotations? Python 3.9+ supports X | None. Use Optional to be safe.\n\nCode:\n\nfrom dataclasses import dataclass\nfrom typing import List, Optional, Dict, Any\n\n@dataclass\nclass Comment:\n    author: str\n    body: str\n\n@dataclass\nclass Issue:\n    key: str\n    summary: str\n    status: str\n    created: Optional[str]\n    resolutiondate: Optional[str]\n    comments: List[Comment]\n\ndef parse_issue(d: dict) -> Issue:\n    comments = []\n    for c in d.get(\"comments\") or []:\n        comments.append(Comment(author=c.get(\"author\", \"\"), body=c.get(\"body\", \"\")))\n    return Issue(\n        key=d.get(\"key\", \"\"),\n        summary=d.get(\"summary\", \"\"),\n        status=d.get(\"status\", \"\"),\n        created=d.get(\"created\"),\n        resolutiondate=d.get(\"resolutiondate\"),\n        comments=comments,\n    )\n\nOnly one code block. Good."
+   }
+  }
+ ],
+ "created": 1796086609,
+ "model": "/home/jkzero/models/Inkling-2-Mini/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
+ "system_fingerprint": "b12868-3e23348af",
+ "object": "chat.completion",
+ "usage": {
+  "completion_tokens": 969,
+  "prompt_tokens": 95,
+  "total_tokens": 1064,
+  "prompt_tokens_details": {
+   "cached_tokens": 0
+  }
+ },
+ "id": "chatcmpl-d9YXASNRPBGHYWsJbHZ6W9q0JGAgi9wi",
+ "timings": {
+  "cache_n": 0,
+  "prompt_n": 95,
+  "prompt_ms": 249.293,
+  "prompt_per_token_ms": 2.6241368421052633,
+  "prompt_per_second": 381.07768770081793,
+  "predicted_n": 969,
+  "predicted_ms": 8921.461,
+  "predicted_per_token_ms": 9.216385330578511,
+  "predicted_per_second": 108.50240784553114,
+  "draft_n": 981,
+  "draft_n_accepted": 641
+ }
+}

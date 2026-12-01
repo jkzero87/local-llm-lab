@@ -1,0 +1,39 @@
+{
+ "choices": [
+  {
+   "finish_reason": "stop",
+   "index": 0,
+   "message": {
+    "role": "assistant",
+    "content": "```python\nfrom datetime import datetime\nfrom statistics import median\nfrom collections import defaultdict\n\n\ndef median_resolution_days(issues: list[dict]) -> dict[str, float]:\n    groups: dict[str, list[float]] = defaultdict(list)\n\n    for issue in issues:\n        created = issue.get(\"created\")\n        resolutiondate = issue.get(\"resolutiondate\")\n        status = issue.get(\"status\")\n\n        if created is None or resolutiondate is None or status is None:\n            continue\n\n        created_dt = datetime.fromisoformat(created)\n        resolution_dt = datetime.fromisoformat(resolutiondate)\n\n        days = (resolution_dt - created_dt).total_seconds() / 86400.0\n        groups[status].append(days)\n\n    return {status: float(median(durations)) for status, durations in groups.items() if durations}\n```",
+    "reasoning_content": "The user wants a Python function that:\n1. Takes a list of dicts (issues)\n2. For each issue, if it has both 'created' and 'resolutiondate' fields (ISO-8601 strings), compute the difference in days\n3. Group by 'status' field\n4. Return a dict mapping each status to the median of those day differences\n\nLet me think about the implementation:\n\n1. Parse dates using `datetime.fromisoformat()`\n2. Compute `(resolutiondate - created).days` or total_seconds / 86400 for fractional days? The user says \"in days\" - I'll use the timedelta's days + seconds for a float. Actually, let me think - `(resolutiondate - created).total_seconds() / 86400` gives a float in days. Or I could just use `.days` which is an int. The return type is `dict[str, float]` so I should return floats. Let me use `total_seconds() / 86400` to get a proper float in days.\n\nWait, actually looking again - the return type is `dict[str, float]`. So the median should be a float. Let me use `total_seconds() / 86400` for the day calculation to preserve fractional days.\n\n3. Use `statistics.median` for computing the median.\n4. Group by status.\n\nLet me write this:\n\n```python\nfrom datetime import datetime\nfrom statistics import median\nfrom collections import defaultdict\n\ndef median_resolution_days(issues: list[dict]) -> dict[str, float]:\n    groups: dict[str, list[float]] = defaultdict(list)\n    \n    for issue in issues:\n        created = issue.get(\"created\")\n        resolutiondate = issue.get(\"resolutiondate\")\n        status = issue.get(\"status\")\n        \n        if created is None or resolutiondate is None or status is None:\n            continue\n        \n        created_dt = datetime.fromisoformat(created)\n        resolution_dt = datetime.fromisoformat(resolutiondate)\n        \n        days = (resolution_dt - created_dt).total_seconds() / 86400.0\n        groups[status].append(days)\n    \n    return {status: float(median(durations)) for status, durations in groups.items() if durations}\n```\n\nWait, I should handle the case where `status` might be missing too. Let me also consider: should I skip issues where status is None? The problem says \"per status\" so I assume every issue has a status. But to be safe, I'll skip if status is None.\n\nAlso, the user said \"Ignore issues without resolutiondate\" - so if there's no resolutiondate, skip. I also need both dates to exist.\n\nLet me also consider: `datetime.fromisoformat` in Python 3.7+ can handle most ISO-8601 formats. In Python 3.11+ it handles more. I'll assume standard ISO-8601 strings that `fromisoformat` can handle.\n\nThe user wants only one Python code block. Let me finalize.\n"
+   }
+  }
+ ],
+ "created": 1796086452,
+ "model": "/home/jkzero/models/Qwen3.8-27B-GSQ/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf",
+ "system_fingerprint": "b10751-3466812d1",
+ "object": "chat.completion",
+ "usage": {
+  "completion_tokens": 850,
+  "prompt_tokens": 77,
+  "total_tokens": 927,
+  "prompt_tokens_details": {
+   "cached_tokens": 0
+  }
+ },
+ "id": "chatcmpl-sbfIepSQgw1JRPyHOsmoOBZCKIUjqIMq",
+ "timings": {
+  "cache_n": 0,
+  "prompt_n": 77,
+  "prompt_ms": 250.497,
+  "prompt_per_token_ms": 3.2532077922077924,
+  "prompt_per_second": 307.38891084523965,
+  "predicted_n": 850,
+  "predicted_ms": 16168.676,
+  "predicted_per_token_ms": 19.04437691401649,
+  "predicted_per_second": 52.50893765203781,
+  "draft_n": 822,
+  "draft_n_accepted": 575
+ }
+}
