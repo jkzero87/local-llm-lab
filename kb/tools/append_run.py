@@ -113,6 +113,9 @@ def check(path=RUNS):
 
 
 def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
     if argv == ["--check"]:
         print(f"{check()} valid rows in {RUNS}")
         return 0
