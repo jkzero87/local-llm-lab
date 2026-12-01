@@ -368,35 +368,29 @@ counting it, its median is the lower one.
 
 ## How the stack is launched
 
-The two stacks share one 16 GB GPU and cannot run together: each one fills
-the card. Each start script refuses to run while the other stack holds its port.
+One 16 GB GPU, one model server at a time on `:8092`. Every launcher refuses to
+start while `:8092` is taken, and `chao` stops whatever runs (model on `:8092`,
+imgproxy on `:8091`, and dsh web on `:3080` if left running), waits for each
+process to really exit, and prints GPU memory in use.
 
-**27B stack: `manifiestate` / `chao`** (`configs/launch/`)
-- `manifiestate` starts three services, each detached in its own session
-  (`setsid nohup`) so closing the terminal or Ctrl+C cannot kill them:
-  `imgproxy` on `:8091` (converts webp images to PNG for llama-server), the 27B
-  GSQ on `:8092` (llama.cpp, MTP, 65536 context, CUDA graphs off), and dsh web
-  on `:3080`. It records each PID and then follows the model log.
-  It refuses to start while Strata is on `:8080`.
-- `chao` stops dsh, the model and imgproxy by those PIDs (or whatever owns their
-  ports), waits until each process is really gone, and prints GPU memory in use.
-- `manifiestate_v` is an older variant with the vision projector at 49152.
+**Daily model (since 2026-11-30): Inkling 2 Mini GSQ-RCO IQ3_S + DSpark drafter**
+- `manifiestate_moe` — text mode, `~/bin/start_inkling_gsq.sh` (c163840, `-ub 64`,
+  `--spec-draft-n-ubatch 64 --spec-draft-n-max 2`, `:8092`). It does not adopt a
+  model already on `:8092`; it refuses instead (run `chao` first).
+- `manifiestate_moe_v` — vision mode (same plus `mmproj`, via imgproxy `:8091`),
+  c131072 (daily mode).
+- Launch flags live in `~/bin/start_inkling_gsq*.sh`; all numbers in
+  [kb/models/inkling-2-mini.md](kb/models/inkling-2-mini.md).
 
-**Flash-Next stack: `strata_up` / `strata_down`**
-- `strata_up` turns swap off (Strata is tuned for no swap), then starts Strata on
-  `:8080` and dsh web on `:3080` as two transient `systemd-run --user` units,
-  `strata-iq3s` and `dsh-web`. Each unit has its own cgroup, so an OOM kill or a
-  closed terminal takes down only that unit. There are no unit files: the units
-  exist only while they run. It refuses to start while the 27B is on `:8092`.
-- `strata_down` stops both units (systemd waits for each cgroup to empty) and
-  turns swap back on.
-- Strata's own config is `configs/strata/strata-iq3_s.json` (65536 context,
-  `STRATA_PREFILL_MMQ=0`). `strata-unsloth-ud-iq4_xs.HISTORICAL.json` is kept
-  for reference; its model is deleted.
+**Fallback: Qwen3.8-27B GSQ-RCO IQ3_S + MTP** — `manifiestate` (c65536, `:8092`)
+and `manifiestate_v` (vision, c49152). See [kb/models/qwen38-27b.md](kb/models/qwen38-27b.md).
 
-**Port `:8093` is shared by two things:** `flashnext.sh` (the old llama.cpp
-Flash-Next launcher from entries 6-9) and the CPU-only 4B model of the camera
-project. Only one of them can run at a time.
+**The agent runs in the DeepSeek Harness desktop app** — the launchers no longer
+start dsh web on `:3080` since 2026-10-19.
+
+**Retired: the Strata / Flash-Next stack** (`strata_up` / `strata_down` and
+`flashnext.sh`, deleted 2026-10-19) — results kept in
+[kb/models/qwen38-flash-next.md](kb/models/qwen38-flash-next.md).
 
 ---
 
