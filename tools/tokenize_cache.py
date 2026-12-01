@@ -40,6 +40,19 @@ WORKERS = 4
 SURFACE_TYPES = ("assistant/message", "tool/result", "user/message")
 
 
+def _llama_auth():
+    """Authorization header for llama-server: LLAMA_API_KEY, else ~/.config/llama/api_key; {} when neither is set."""
+    import os
+    key = os.environ.get("LLAMA_API_KEY", "").strip()
+    if not key:
+        try:
+            with open(os.path.expanduser("~/.config/llama/api_key")) as fh:
+                key = next((line.strip() for line in fh if line.strip() and not line.startswith("#")), "")
+        except OSError:  # no key file: send no header; a server without --api-key accepts that
+            key = ""
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
 def read_lines(path):
     if path.name.endswith(".zstd"):
         with open(path, "rb") as f:
@@ -179,7 +192,7 @@ def is_done(cache, uuid, seq, typ):
 def tokenize(text):
     body = json.dumps({"content": text}).encode()
     req = urllib.request.Request(
-        URL, data=body, headers={"Content-Type": "application/json"}
+        URL, data=body, headers={"Content-Type": "application/json", **_llama_auth()}
     )
     with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
         d = json.loads(r.read().decode())
