@@ -2,6 +2,7 @@
 
 Newest first. Each entry: date — decision — numbers behind it.
 
+- **2026-11-30 — Inkling text config: c163840 + `--spec-draft-n-max 2` adopted; vision stays c131072.** c163840 -ub 64 certified (2 launches, marker correct both, VRAM peak 15,415 of 16,311 MiB, prefill ~620 t/s, gen 93–97 t/s); c196608 fails at load at -ub 64 and -ub 32 (drafter compute buffer). n-max 2 vs default 3 at c131072: code 99.4 vs 94.6 t/s, prose 94.8 vs 77.6 t/s (one request each). Applied in `~/bin/start_inkling_gsq.sh` (`-c 163840 ... --spec-draft-n-max 2`), `~/bin/start_inkling_gsq_vision.sh` (n-max 2 only) and the dsh desktop Inkling text entry (`contextWindow: 163840`, `maxTokens: 159744`); smoke test: n_ctx 163840, drafter n_max=2, 90.1 t/s. Vision not tested at 163840.
 - **2026-11-30 — Inkling 2 Mini: GSQ-RCO IQ3_S + ISTA DSpark, all on GPU, c131072 -ub 64.** Q8, Q4_K_XL, IQ4_XS and the unsloth drafter deleted (pre-registered rule: keep IQ4_XS only if 6/6 and within 25% of GSQ gen — it was 34% slower). Head-to-head vs 27B: 9/9 each, 183 s vs 195 s. Real-work benchmark (dsh replays of tasks 390b638f and 48eb66e7) running. Launchers: `~/bin/manifiestate_moe` → `~/bin/start_inkling_gsq.sh` (text), `~/bin/manifiestate_moe_v` → `~/bin/start_inkling_gsq_vision.sh` (vision).
 - **2026-11-30 — Knowledge base created** in `local-llm-lab/kb` as public evidence of the work.
 - **2026-10-19 — Strata and all Flash-Next files deleted.** Single live stack: `manifiestate` (27B GSQ). `manifiestate` no longer starts dsh web; the desktop app is used.
