@@ -27,6 +27,10 @@ Each entry follows the same shape: what I believed, what I measured, what the
 measurement changed. Raw log lines backing every number are in `logs/`; the
 launch scripts and configs are in `configs/` (see [How the stack is launched](#how-the-stack-is-launched)).
 
+## Knowledge base
+
+The distilled, per-model and per-technique summary of everything measured here (including the Inkling 2 Mini work of 2026-11-30) lives in [kb/README.md](kb/README.md); every measured run is one row in `kb/data/runs.jsonl`.
+
 ---
 
 ## 1. A conclusion I had to reverse

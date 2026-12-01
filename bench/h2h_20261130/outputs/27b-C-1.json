@@ -1,0 +1,39 @@
+{
+ "choices": [
+  {
+   "finish_reason": "stop",
+   "index": 0,
+   "message": {
+    "role": "assistant",
+    "content": "```python\nfrom collections import defaultdict\nfrom datetime import datetime\nfrom statistics import median\n\n\ndef median_resolution_days(issues: list[dict]) -> dict[str, float]:\n    buckets: dict[str, list[float]] = defaultdict(list)\n\n    for issue in issues:\n        created_str = issue.get(\"created\")\n        resolution_str = issue.get(\"resolutiondate\")\n        status = issue.get(\"status\")\n\n        if created_str is None or resolution_str is None or status is None:\n            continue\n\n        try:\n            created_dt = datetime.fromisoformat(created_str)\n            resolution_dt = datetime.fromisoformat(resolution_str)\n        except (ValueError, TypeError):\n            continue\n\n        days = (resolution_dt - created_dt).total_seconds() / 86400.0\n        buckets[status].append(days)\n\n    return {status: float(median(vals)) for status, vals in buckets.items()}\n```",
+    "reasoning_content": "The user wants a Python function that:\n1. Takes a list of dicts (issues)\n2. For each issue, if it has both 'created' and 'resolutiondate' fields (ISO-8601 strings), compute the difference in days\n3. Group by 'status'\n4. Return a dict mapping status -> median of resolution days\n\nLet me think about the details:\n- Dates are ISO-8601 strings, so I can use `datetime.fromisoformat()`\n- I need to compute (resolutiondate - created).total_seconds() / 86400 for days\n- Group by 'status' key\n- Use `statistics.median` for the median\n- Ignore issues without 'resolutiondate' (or without 'created' too, since we need both)\n- The return type is dict[str, float]\n\nLet me write this:\n\n```python\nfrom datetime import datetime\nfrom statistics import median\n\ndef median_resolution_days(issues: list[dict]) -> dict[str, float]:\n    from collections import defaultdict\n    \n    buckets: dict[str, list[float]] = defaultdict(list)\n    \n    for issue in issues:\n        created = issue.get('created')\n        resolution = issue.get('resolutiondate')\n        status = issue.get('status')\n        \n        if created is None or resolution is None or status is None:\n            continue\n        \n        try:\n            created_dt = datetime.fromisoformat(created)\n            resolution_dt = datetime.fromisoformat(resolution)\n        except (ValueError, TypeError):\n            continue\n        \n        days = (resolution_dt - created_dt).total_seconds() / 86400\n        buckets[status].append(days)\n    \n    return {status: median(days_list) for status, days_list in buckets.items()}\n```\n\nWait, should I handle the case where 'status' might be missing? The problem says \"per status\" so I'll assume status is present. But to be safe, I'll check for it.\n\nAlso, the problem says \"Ignore issues without resolutiondate.\" It doesn't explicitly say to ignore issues without 'created', but since we need both to compute the difference, I'll ignore those too.\n\nLet me also consider: `datetime.fromisoformat()` in Python 3.7+ handles basic ISO format. In Python 3.11+ it handles more formats. I'll assume standard ISO-8601 which fromisoformat handles.\n\nThe return type is `dict[str, float]` - median returns a float (or int if all values are int, but since we're dividing by 86400, it'll be float). Actually, `statistics.median` can return int if the list has even length and both middle values are int. But since days is float (from total_seconds() / 86400), it should be float. To be safe, I'll cast to float.\n\nLet me finalize the code.\n"
+   }
+  }
+ ],
+ "created": 1796086435,
+ "model": "/home/jkzero/models/Qwen3.8-27B-GSQ/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf",
+ "system_fingerprint": "b10751-3466812d1",
+ "object": "chat.completion",
+ "usage": {
+  "completion_tokens": 828,
+  "prompt_tokens": 77,
+  "total_tokens": 905,
+  "prompt_tokens_details": {
+   "cached_tokens": 0
+  }
+ },
+ "id": "chatcmpl-IKbgnb3qMpod2KwIYizS6N7Ft6K6EcQe",
+ "timings": {
+  "cache_n": 0,
+  "prompt_n": 77,
+  "prompt_ms": 252.455,
+  "prompt_per_token_ms": 3.278636363636364,
+  "prompt_per_second": 305.00485234992374,
+  "predicted_n": 828,
+  "predicted_ms": 14467.062,
+  "predicted_per_token_ms": 17.493424425634824,
+  "predicted_per_second": 57.16433647688798,
+  "draft_n": 738,
+  "draft_n_accepted": 584
+ }
+}

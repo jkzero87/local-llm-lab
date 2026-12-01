@@ -1,0 +1,39 @@
+{
+ "choices": [
+  {
+   "finish_reason": "stop",
+   "index": 0,
+   "message": {
+    "role": "assistant",
+    "content": "```python\nfrom datetime import datetime\nfrom statistics import median\n\n\ndef median_resolution_days(issues: list[dict]) -> dict[str, float]:\n    by_status = {}\n\n    for issue in issues:\n        created = issue.get(\"created\")\n        resolution = issue.get(\"resolutiondate\")\n        status = issue.get(\"status\")\n        if not created or not resolution or not status:\n            continue\n\n        try:\n            c = datetime.fromisoformat(created[:-1] + \"+00:00\" if created.endswith((\"Z\", \"z\")) else created)\n            r = datetime.fromisoformat(resolution[:-1] + \"+00:00\" if resolution.endswith((\"Z\", \"z\")) else resolution)\n            days = (r - c).total_seconds() / 86400.0\n        except ValueError:\n            continue\n\n        by_status.setdefault(status, []).append(days)\n\n    return {status: float(median(days)) for status, days in by_status.items() if days}\n```",
+    "reasoning_content": "The user wants a Python function that calculates per status median of (resolutiondate - created) in days for issues having both dates. Dates are ISO-8601 strings. Need robust parsing? They didn't specify exact format. We can parse with datetime.fromisoformat, but ISO-8601 may include 'Z' suffix which fromisoformat in Python <3.11 doesn't handle. We can handle Z by replacing with +00:00. Need compute median in days. Issues: list[dict]. Fields presumably created, resolutiondate, status. Return dict[str, float].\n\nNeed only one python code block. No extra text. Need ensure code is self-contained, maybe import statistics.median, datetime.date/datetime.\n\nConsider mixed date-only and datetime. ISO-8601 strings could be \"2024-01-01\" or \"2024-01-01T00:00:00Z\". fromisoformat handles both, and 'Z' handling via replace. But replacing 'Z' in string with '+00:00' if the date ends with Z. Do: s[:-1] + '+00:00' if s.endswith(('Z','z')) else s.\n\nCompute difference: if date or datetime. Use timestamp? Better: parse both; if datetime and date? Avoid subtraction between datetime and date. We can convert all to aware/naive consistently. Approach: parse to datetime. If date-only string parsed as date? fromisoformat('2024-01-01') returns datetime.date in Python? Actually datetime.fromisoformat('2024-01-01') returns datetime.datetime? Let's recall: datetime.fromisoformat parses date and datetime; if input is date only, returns datetime.datetime? In Python 3.7, fromisoformat('2018-01-01') returns datetime.datetime(2018,1,1,0,0)? I think it returns datetime.time? Let's check memory: datetime.fromisoformat('2018-01-01') -> datetime.datetime(2018, 1, 1, 0, 0)? Actually I believe it returns a datetime.datetime. And date.fromisoformat handles date only. Use datetime.fromisoformat for both. For date-only, returns datetime? Safer to parse using datetime.fromisoformat and wrap.\n\nSubtraction: if both parsed are datetime naive, fine. If aware, fine. Mixed aware/naive could raise; ignore? We can let it raise or coerce. Simpler use .timestamp? Mixed naive/aware problematic. Keep straightforward: compute delta = (res - created).total_seconds()/86400. If date-only parsed as datetime fine.\n\nMedian of days: statistics.median returns float or int. Return float(statistics.median(values)).\n\nCould compute statistics.median directly; for even number of values returns average of middles (float). Good.\n\nGroup by status: iterate list, status = issue.get('status'); if status is None? Could include under None? Return dict[str,float], so skip issues missing status? Spec: per status. If missing status maybe ignore? It says for issues that have both dates; ignore issues without resolutiondate. It doesn't explicitly mention missing created/status. We need \"issues that have both dates\" so require created and resolutiondate. Status likely present. Use issue.get('status'); if status is None: continue maybe. For robust code, require status truthy.\n\nNeed only one python code block. Do that.\n\nPotential issue: ISO-8601 strings might include milliseconds etc. fromisoformat handles. Fractional seconds and timezone handled 3.11; for older, Z replaced. Fractional seconds okay.\n\nLet's produce code only."
+   }
+  }
+ ],
+ "created": 1796086668,
+ "model": "/home/jkzero/models/Inkling-2-Mini/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
+ "system_fingerprint": "b12868-3e23348af",
+ "object": "chat.completion",
+ "usage": {
+  "completion_tokens": 1130,
+  "prompt_tokens": 85,
+  "total_tokens": 1215,
+  "prompt_tokens_details": {
+   "cached_tokens": 0
+  }
+ },
+ "id": "chatcmpl-BdRwbrYrPK9K3bE1daSJWVJLCwA0fY7U",
+ "timings": {
+  "cache_n": 0,
+  "prompt_n": 85,
+  "prompt_ms": 223.361,
+  "prompt_per_token_ms": 2.6277764705882354,
+  "prompt_per_second": 380.54987218001355,
+  "predicted_n": 1130,
+  "predicted_ms": 12261.357,
+  "predicted_per_token_ms": 10.860369353410098,
+  "predicted_per_second": 92.0778996973989,
+  "draft_n": 1362,
+  "draft_n_accepted": 675
+ }
+}

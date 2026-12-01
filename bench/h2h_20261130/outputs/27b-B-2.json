@@ -1,0 +1,39 @@
+{
+ "choices": [
+  {
+   "finish_reason": "stop",
+   "index": 0,
+   "message": {
+    "role": "assistant",
+    "content": "```python\nfrom dataclasses import dataclass, field\nfrom datetime import datetime\nfrom typing import Optional\n\n\n@dataclass\nclass Comment:\n    author: str\n    body: str\n\n\n@dataclass\nclass Issue:\n    key: str\n    summary: str\n    status: str\n    created: Optional[datetime]\n    resolutiondate: Optional[datetime]\n    comments: list[Comment] = field(default_factory=list)\n\n\ndef parse_issue(d: dict) -> Issue:\n    def _parse_iso(value: Optional[str]) -> Optional[datetime]:\n        return datetime.fromisoformat(value) if value is not None else None\n\n    comments: list[Comment] = [\n        Comment(author=c[\"author\"], body=c[\"body\"]) for c in d.get(\"comments\", [])\n    ]\n\n    return Issue(\n        key=d[\"key\"],\n        summary=d[\"summary\"],\n        status=d[\"status\"],\n        created=_parse_iso(d.get(\"created\")),\n        resolutiondate=_parse_iso(d.get(\"resolutiondate\")),\n        comments=comments,\n    )\n```",
+    "reasoning_content": "The user wants a Python function that:\n1. Parses a JIRA issue JSON (dict) into an `Issue` dataclass\n2. Fields: key, summary, status, created, resolutiondate, comments[]\n3. `created`/`resolutiondate` are ISO-8601 strings or None\n4. `comments` is a list of `{author, body}`\n5. Uses type hints\n6. Returns only one Python code block\n\nI need to define:\n- A `Comment` dataclass (since comments have author and body)\n- An `Issue` dataclass with fields: key, summary, status, created, resolutiondate, comments\n- A `parse_issue(d: dict) -> Issue` function\n\nLet me think about the types:\n- key: str\n- summary: str\n- status: str\n- created: Optional[datetime] (ISO-8601 string parsed to datetime) or None\n- resolutiondate: Optional[datetime]\n- comments: list[Comment]\n\nThe function should:\n- Extract fields from the dict\n- Parse ISO-8601 strings using `datetime.fromisoformat()`\n- Handle None for created/resolutiondate\n- Parse comments list into Comment dataclass instances\n\nLet me write this cleanly:\n\n```python\nfrom dataclasses import dataclass\nfrom datetime import datetime\nfrom typing import Optional\n\n\n@dataclass\nclass Comment:\n    author: str\n    body: str\n\n\n@dataclass\nclass Issue:\n    key: str\n    summary: str\n    status: str\n    created: Optional[datetime]\n    resolutiondate: Optional[datetime]\n    comments: list[Comment]\n\n\ndef parse_issue(d: dict) -> Issue:\n    def _parse_iso(s: Optional[str]) -> Optional[datetime]:\n        return datetime.fromisoformat(s) if s else None\n\n    return Issue(\n        key=d[\"key\"],\n        summary=d[\"summary\"],\n        status=d[\"status\"],\n        created=_parse_iso(d.get(\"created\")),\n        resolutiondate=_parse_iso(d.get(\"resolutiondate\")),\n        comments=[Comment(author=c[\"author\"], body=c[\"body\"]) for c in d.get(\"comments\", [])],\n    )\n```\n\nThis looks good. The user said \"Return only one python code block\" so I'll wrap everything in a single code block.\n"
+   }
+  }
+ ],
+ "created": 1796086404,
+ "model": "/home/jkzero/models/Qwen3.8-27B-GSQ/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf",
+ "system_fingerprint": "b10751-3466812d1",
+ "object": "chat.completion",
+ "usage": {
+  "completion_tokens": 741,
+  "prompt_tokens": 87,
+  "total_tokens": 828,
+  "prompt_tokens_details": {
+   "cached_tokens": 0
+  }
+ },
+ "id": "chatcmpl-mqDLcLlrR5CxV7Xrx9qioeToRu8RohpF",
+ "timings": {
+  "cache_n": 0,
+  "prompt_n": 87,
+  "prompt_ms": 268.885,
+  "prompt_per_token_ms": 3.090632183908046,
+  "prompt_per_second": 323.55839857188016,
+  "predicted_n": 741,
+  "predicted_ms": 12232.358,
+  "predicted_per_token_ms": 16.530213513513512,
+  "predicted_per_second": 60.49528635443795,
+  "draft_n": 621,
+  "draft_n_accepted": 536
+ }
+}

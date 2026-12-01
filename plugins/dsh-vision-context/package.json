@@ -1,0 +1,12 @@
+{
+  "name": "dsh-vision-context",
+  "version": "0.1.0",
+  "description": "Tells the model whether the current route accepts images, as one runtime-context line",
+  "type": "module",
+  "main": "lib/index.js",
+  "files": ["lib/index.js", "cordis.patch.yml"],
+  "scripts": { "test": "node --test test/*.test.js" },
+  "license": "MIT",
+  "engines": { "node": ">=20" },
+  "dsh": { "bundle": { "patch": "cordis.patch.yml" } }
+}

@@ -1,0 +1,39 @@
+{
+ "choices": [
+  {
+   "finish_reason": "stop",
+   "index": 0,
+   "message": {
+    "role": "assistant",
+    "content": "```python\nfrom dataclasses import dataclass\n\n@dataclass\nclass Comment:\n    author: str\n    body: str\n\n@dataclass\nclass Issue:\n    key: str\n    summary: str\n    status: str\n    created: str | None\n    resolutiondate: str | None\n    comments: list[Comment]\n\ndef parse_issue(d: dict) -> Issue:\n    comments = [\n        Comment(author=c.get(\"author\", \"\"), body=c.get(\"body\", \"\"))\n        for c in (d.get(\"comments\") or [])\n    ]\n    return Issue(\n        key=d[\"key\"],\n        summary=d.get(\"summary\", \"\"),\n        status=d.get(\"status\", \"\"),\n        created=d.get(\"created\"),\n        resolutiondate=d.get(\"resolutiondate\"),\n        comments=comments,\n    )\n```",
+    "reasoning_content": "The user wants a Python function parse_issue(d: dict) -> Issue that parses Apache JIRA issue JSON with fields key, summary, status, created, resolutiondate, comments[] into a dataclass Issue with type hints. comments is list of {author, body}. Need return only one python code block.\n\nNeed provide code block only. Design: from dataclasses import dataclass; from typing import List, Optional\n\n@dataclass\nclass Comment? They only specified Issue dataclass. Comments list of {author, body}. Could make Comment dataclass too or use dict? Better type hints: comments: list[Comment]. But user says \"comments is a list of {author, body}\". We can create Comment dataclass with author: str; body: str. Then Issue dataclass fields: key: str; summary: str; status: str; created: str | None; resolutiondate: str | None; comments: list[Comment].\n\nFunction parse_issue(d: dict) -> Issue:\n  comments = [Comment(author=c.get('author'), body=c.get('body')) for c in d.get('comments', []) or []]\nPotential issue author/body may be missing; use .get. But type hints say str; perhaps default ''. Better robust: author=str(c.get('author') or ''), body=str(c.get('body') or ''). Status might be {'name': ...} in JIRA JSON actually status is object {name: ...}. But prompt says fields: key, summary, status, created, resolutiondate, comments[]; likely simplified. Parse status as str? If status is dict, maybe handle. But they say Apache JIRA issue JSON (fields: key, summary, status, created, resolutiondate, comments[]). In real Jira, status = {id,name,...}; comments have author {displayName}; body. But prompt simplified comments are list of {author, body}, status likely string. Keep simple.\n\nNeed only one python code block. No explanation. Ensure code block only. Use from __future__ import annotations? Python 3.9+ list[...] works. Use Optional for ISO strings.\n\nCode:\nfrom dataclasses import dataclass\n\n@dataclass\nclass Comment:\n    author: str\n    body: str\n\n@dataclass\nclass Issue:\n    key: str\n    summary: str\n    status: str\n    created: str | None\n    resolutiondate: str | None\n    comments: list[Comment]\n\ndef parse_issue(d: dict) -> Issue:\n    comments = []\n    for c in d.get('comments') or []:\n        comments.append(Comment(author=c.get('author', ''), body=c.get('body', '')))\n    return Issue(\n        key=d['key'],\n        summary=d.get('summary', ''),\n        status=d.get('status', ''),\n        created=d.get('created'),\n        resolutiondate=d.get('resolutiondate'),\n        comments=comments,\n    )\n\nShould created be ISO string or None; no validation. Return only one code block."
+   }
+  }
+ ],
+ "created": 1796086619,
+ "model": "/home/jkzero/models/Inkling-2-Mini/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf",
+ "system_fingerprint": "b12868-3e23348af",
+ "object": "chat.completion",
+ "usage": {
+  "completion_tokens": 971,
+  "prompt_tokens": 95,
+  "total_tokens": 1066,
+  "prompt_tokens_details": {
+   "cached_tokens": 0
+  }
+ },
+ "id": "chatcmpl-yyhtSwdVnLlituERPEKPPfitgIvCAxXy",
+ "timings": {
+  "cache_n": 0,
+  "prompt_n": 95,
+  "prompt_ms": 244.107,
+  "prompt_per_token_ms": 2.569547368421053,
+  "prompt_per_second": 389.1736001015948,
+  "predicted_n": 971,
+  "predicted_ms": 9003.208,
+  "predicted_per_token_ms": 9.281657731958763,
+  "predicted_per_second": 107.73937467622652,
+  "draft_n": 993,
+  "draft_n_accepted": 640
+ }
+}

@@ -1,0 +1,9 @@
+# 1400 is above the 1,406-1,422 tokens per read_image step minus its text, measured on session 907fd2cd at MAXDIM 1400.
+- insert:
+    - id: image-pricing
+      name: dsh-image-pricing
+      config:
+        routes:
+          - provider: llamacpp-vision
+            model: /home/jkzero/models/Qwen3.8-27B-GSQ/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
+            tokens: 1400

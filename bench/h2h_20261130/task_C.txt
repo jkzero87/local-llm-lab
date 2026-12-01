@@ -1,0 +1,1 @@
+Write a Python function median_resolution_days(issues: list[dict]) -> dict[str, float] that returns, per status, the median of (resolutiondate - created) in days for issues that have both dates; dates are ISO-8601 strings. Ignore issues without resolutiondate. Return only one python code block.

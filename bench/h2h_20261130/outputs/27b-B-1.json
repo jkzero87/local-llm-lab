@@ -1,0 +1,39 @@
+{
+ "choices": [
+  {
+   "finish_reason": "stop",
+   "index": 0,
+   "message": {
+    "role": "assistant",
+    "content": "```python\nfrom __future__ import annotations\n\nfrom dataclasses import dataclass, field\nfrom typing import Optional, List\n\n\n@dataclass\nclass Comment:\n    author: str\n    body: str\n\n\n@dataclass\nclass Issue:\n    key: str\n    summary: str\n    status: str\n    created: Optional[str]\n    resolutiondate: Optional[str]\n    comments: List[Comment] = field(default_factory=list)\n\n\ndef parse_issue(d: dict) -> Issue:\n    \"\"\"Parse an Apache JIRA issue JSON dict into an Issue dataclass.\n\n    Expected keys:\n        key, summary, status, created, resolutiondate, comments\n    created / resolutiondate are ISO-8601 strings or None.\n    comments is a list of dicts with keys 'author' and 'body'.\n    \"\"\"\n    return Issue(\n        key=d[\"key\"],\n        summary=d[\"summary\"],\n        status=d[\"status\"],\n        created=d.get(\"created\"),\n        resolutiondate=d.get(\"resolutiondate\"),\n        comments=[\n            Comment(author=c[\"author\"], body=c[\"body\"])\n            for c in d.get(\"comments\", [])\n        ],\n    )\n```",
+    "reasoning_content": "The user wants a Python function that parses a JIRA issue JSON dict into a dataclass called `Issue`. Let me think about the structure:\n\nFields needed:\n- key: str\n- summary: str\n- status: str\n- created: Optional[str] (ISO-8601 string or None)\n- resolutiondate: Optional[str] (ISO-8601 string or None)\n- comments: list of {author, body} - so I need a Comment dataclass or similar\n\nThe function signature is: `parse_issue(d: dict) -> Issue`\n\nI need:\n1. A dataclass `Comment` with `author: str` and `body: str`\n2. A dataclass `Issue` with fields: key, summary, status, created, resolutiondate, comments\n3. The `parse_issue` function that takes a dict and returns an Issue instance\n\nLet me think about type hints:\n- created: Optional[str] (ISO-8601 string or None)\n- resolutiondate: Optional[str] (ISO-8601 string or None)\n- comments: List[Comment]\n\nThe function should parse the dict carefully, handling potential missing keys or None values.\n\nLet me write this:\n\n```python\nfrom dataclasses import dataclass\nfrom typing import Optional, List\n\n@dataclass\nclass Comment:\n    author: str\n    body: str\n\n@dataclass\nclass Issue:\n    key: str\n    summary: str\n    status: str\n    created: Optional[str]\n    resolutiondate: Optional[str]\n    comments: List[Comment]\n\ndef parse_issue(d: dict) -> Issue:\n    return Issue(\n        key=d[\"key\"],\n        summary=d[\"summary\"],\n        status=d[\"status\"],\n        created=d.get(\"created\"),\n        resolutiondate=d.get(\"resolutiondate\"),\n        comments=[Comment(author=c[\"author\"], body=c[\"body\"]) for c in d.get(\"comments\", [])],\n    )\n```\n\nWait, the user said \"Return only one python code block.\" So I should just output a single code block with all the code.\n\nLet me also consider: should I use `from __future__ import annotations`? Probably not necessary for this. The type hints are straightforward.\n\nLet me also think about whether the user wants me to only return the function, or the full code including dataclasses. Since the function returns `Issue` which is a dataclass, I need to define it. The user says \"parses ... into a dataclass Issue with type hints\" - so I need to define the dataclass too.\n\nI'll include everything in one code block.\n"
+   }
+  }
+ ],
+ "created": 1796086391,
+ "model": "/home/jkzero/models/Qwen3.8-27B-GSQ/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf",
+ "system_fingerprint": "b10751-3466812d1",
+ "object": "chat.completion",
+ "usage": {
+  "completion_tokens": 833,
+  "prompt_tokens": 87,
+  "total_tokens": 920,
+  "prompt_tokens_details": {
+   "cached_tokens": 0
+  }
+ },
+ "id": "chatcmpl-QYPKF0m8ktpHrMqO8GFYRN9BwLlFNKBg",
+ "timings": {
+  "cache_n": 0,
+  "prompt_n": 87,
+  "prompt_ms": 287.696,
+  "prompt_per_token_ms": 3.306850574712644,
+  "prompt_per_second": 302.402536010233,
+  "predicted_n": 833,
+  "predicted_ms": 14954.12,
+  "predicted_per_token_ms": 17.973701923076923,
+  "predicted_per_second": 55.636841218339825,
+  "draft_n": 762,
+  "draft_n_accepted": 580
+ }
+}
