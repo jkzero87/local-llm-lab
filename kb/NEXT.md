@@ -12,7 +12,7 @@ Daily model since 2026-11-30: Inkling 2 Mini GSQ-RCO IQ3_S + ISTA DSpark (n-max 
 5. **jira-rag branch `model-agnostic-thinking`** (commit 5c7c4a8): Inkling verified (0 parse errors, 5.32 s/question, 5/10 exact). Re-run the parse eval with the 27B to confirm Qwen still gives ~1.4 s, 0 errors, 5/10. Then push the branch and open a PR so CI runs. The 5 misses (G07, G24, G25, G26, G31) fail with both models: parser/question issue, separate task.
 6. **Validate Inkling in a long real session** (Juan): export the session log; it feeds item 2c. If it holds, retire the 27B (delete its files; retire bin/manifiestate*, start27b*.sh and especially bin/bench_gsq.sh, which kills whatever runs on 8092). Measurements stay in kb/.
 7. **kb/tools/append_run.py has no --help** (crashes with a JSON error): add usage text.
-8. **Two uncommitted files of unknown origin** in local-llm-lab: plugins/dsh-preset-standard-light/cordis.patch.yml and tools/tokenize_cache.py. Review their git diff before merging branch kb into main.
+8. ~~Two uncommitted files~~ DONE 2026-11-30: both were deliberate live work (preset checklist used by the desktop app; API key in tokenize_cache) and are now committed.
 9. **Publish the knowledge base**: merge branch kb into main and push (after item 8).
 
 ## Do NOT
