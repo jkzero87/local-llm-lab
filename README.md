@@ -1,8 +1,7 @@
 # local-llm-lab
 
 Measurement notes from running local models on a single RTX 5060 Ti (16 GB):
-a dense 27B and a large MoE (Flash-Next) with its experts in system RAM, on
-llama.cpp and on Strata, and from configuring an agent harness (dsh) on top.
+a dense 27B, a large MoE (Flash-Next) with its experts in system RAM, and a looped MoE (Inkling 2 Mini) that became the daily model — on llama.cpp and on Strata — and from configuring an agent harness (dsh) on top.
 
 **Hardware.** RTX 5060 Ti 16 GB (compute capability 12.0, driver 595.91.07),
 Ryzen 5 5600G, 61 GB RAM visible to the OS, DDR4-3200 dual channel, PCIe 3.0 x8
@@ -12,16 +11,16 @@ Ryzen 5 5600G, 61 GB RAM visible to the OS, DDR4-3200 dual channel, PCIe 3.0 x8
 
 | Model | Files | Served by |
 |---|---|---|
-| Qwen3.8-27B GSQ RCO IQ3_S + MTP head | 11.29 GiB (+ 0.86 GiB mmproj) | llama.cpp, `:8092` |
-| Qwen3.8-Flash-Next GSQ RCO IQ3_S (MoE) | 51.05 + 26.82 GiB (+ 0.85 GiB mmproj) | Strata, `:8080` |
-| Qwen3.5-4B MTP UD-Q4_K_XL | 2.79 GiB | llama.cpp on CPU, `:8093` (camera project) |
+| Inkling 2 Mini GSQ-RCO IQ3_S + ISTA DSpark Q8_0 drafter + mmproj BF16 | 10.64 GiB (+ 0.38 GiB drafter + 0.60 GiB mmproj) | llama.cpp b12868 (`~/llama.cpp-inkling`), `:8092`, daily |
+| Qwen3.8-27B GSQ-RCO IQ3_S + MTP head | 11.29 GiB (+ 0.86 GiB mmproj) | llama.cpp build 10751, `:8092`, fallback |
 
-The 27B UD-IQ4_XS and the Flash-Next UD-IQ4_XS measured in entries 1-10 are no
-longer on disk.
+Flash-Next and the Qwen3.5-4B are no longer on disk; their measurements stay in
+the entries below and in kb/.
 
-**Builds.** llama.cpp build 10751 (`3466812d1`) for the 27B and the 4B; build
-10679 (`50f068fff`, a branch build) for the Flash-Next llama.cpp runs in
-entries 6-9; Strata v0.1.39 (`6f32ec0`) for Flash-Next today.
+**Builds.** llama.cpp build 10751 (`3466812d1`) for the 27B; llama.cpp b12868
+(`3e23348af`, separate worktree `~/llama.cpp-inkling`) for Inkling 2 Mini;
+build 10679 (`50f068fff`, a branch build) for the Flash-Next llama.cpp runs in
+entries 6-9; Strata v0.1.39 (`6f32ec0`) for Flash-Next — removed 2026-10-19.
 
 Each entry follows the same shape: what I believed, what I measured, what the
 measurement changed. Raw log lines backing every number are in `logs/`; the
@@ -363,6 +362,34 @@ in 5 of 16 runs at 65536 across the two days, and the cause is still unexplained
 **Strata is set aside, and the 27B stays the daily model.** The 27B's one slow shot
 (70.5 s) came from a long reasoning run (2,911 tokens), not from the server; even
 counting it, its median is the lower one.
+
+## 14. Inkling 2 Mini: a looped MoE that fits the card replaced the 27B
+
+Inkling 2 Mini (Thinking Machines, released 2026-11-20) is a 26.4B MoE with 3.4B active parameters that runs its middle 12 layers three times per token (48 layer visits from 24 stored layers). llama.cpp b12868. Notes: notes/2026-11-30-inkling-sweep.md, notes/2026-11-30-27b-vs-inkling.md, notes/2026-11-30-dailywork-bench.md, notes/2026-11-30-inkling-text-ctx.md.
+
+What I believed: like Flash-Next, a MoE this size would live partly in RAM and be prefill-bound on PCIe 3.0 x8, and nothing below 4 bits was acceptable.
+
+What I measured:
+
+| quant | fits on 16 GB? | best gen (t/s) | marker |
+|---|---|---|---|
+| UD-Q4_K_XL (17.63 GB) | no, experts in RAM (N=4 at 32768) | 42.7 | correct |
+| UD-IQ4_XS (15.73 GB) | no (N=2; N=4 with drafter) | 58.2 with drafter | 6/6 |
+| UD-Q8_K_XL (22.87 GB) | no, 2 of 24 expert layers fit | 14.8 | correct |
+| GSQ-RCO IQ3_S (11.4 GB) + DSpark drafter | yes, all on GPU | 88-100 | 6/6 |
+
+The GSQ quant with its drafter on the GPU runs at 131072 context with vision, or 163840 text-only, on one card. A hidden fp32 attention position-bias table sized context x micro-batch forces -ub 64 at long context (prefill ~620 t/s; ~770 at 65536 with -ub 128).
+
+Then the test that decides: two real tasks from my own dsh history (jira-rag commits 461945d and 6d10515), replayed in fresh clones with the original prompt and verified by the repo's tests.
+
+| config | passes | total wall | tool calls |
+|---|---|---|---|
+| Qwen3.8-27B GSQ + MTP | 2/2 | 14.4 min | 50 |
+| Inkling, effort 0.7 | 2/2 | 3.7 min | 31 |
+| Inkling, effort 0.9 | 2/2 | 3.7 min | 35 |
+| Inkling, effort 0.2 | 2/2 | 3.8 min | 34 |
+
+What it changed: Inkling is the daily model and the 27B is the fallback. The gap is mostly steps and tokens, not speed: on the first task the 27B wrote 25,841 tokens in 35 tool calls; Inkling wrote 9,404 in 17. Caveats measured the same day: its minimum reasoning effort does not turn reasoning off (the jira-rag parser went from 1.40 s/question on the 27B to 5.32 s on Inkling after the fix), generation falls with used context (~90 t/s near empty, ~53 t/s at ~90K), and the vendor reports weaker recall of facts than the 27B, so facts go through search.
 
 ---
 
