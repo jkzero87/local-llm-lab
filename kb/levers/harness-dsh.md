@@ -5,7 +5,7 @@ dsh = DeepSeek Harness (Node.js, Cordis plugin kernel, MIT). Used through the de
 | Symptom | Real cause | Fix / status |
 |---|---|---|
 | "Output token limit reached" | context exhaustion (`truncated = 1` in server log) | align `contextWindow` with `-c` |
-| Model thinks it's July 2026 and builds wrong conclusions on it | **dsh injects no current date**; model invents one and later "quotes" it as context | put the date in every prompt; candidate plugin (register a `date` variable, day granularity) |
+| Model thinks it's July 2026 and builds wrong conclusions on it | **(fixed upstream)** dsh did not inject the current date in Aug 2026; the desktop version in use on 2026-11-30 injects a "time-context" message ("Time sampled while preparing turn N, step M: <ISO timestamp>[America/Bogota]") on every turn | keep putting the date in prompts only for older builds; superseded 2026-11-30 (seen in session 063f3cf5) |
 | Effort selector changes nothing | selector is recorded but never reaches the llama.cpp template | set `--reasoning-effort` on the server |
 | Image attachment → 400 `failed to decode webp buffer`, and every later turn fails | UI re-encodes large images (>~0.5–1 MB) to webp; llama.cpp can't decode it; webp stays in history | `~/bin/imgproxy.py` on 8091 rewrites to PNG; open a new session after a webp error |
 | Search fails with "no API key" | native search uses DeepSeek's paid cloud API; installing a provider doesn't select it | dsh-free-search + `web.searchProvider` set; ddg rate-limited, bing works |
@@ -24,3 +24,5 @@ Minimal ~1,130 · Standard ~7,771 · PTC ~9,049. The daily preset is `standard-l
 
 - Headless dsh skips the preset registry → it does not reproduce the desktop setup. The daily-work bench (`~/dailywork-bench/bench_run.py`, Nov 30) serves a bench copy of the desktop profile with `dsh web --no-open` and drives sessions over its local API (approvals `never`, Electron version spoofed so the profile picks desktop settings).
 - Session logs: `session.v3.jsonl.zstd`; count with `zstd -dc f | python3 script.py` (write the script to a file; heredoc + pipe collide on stdin). Use `isError` for tool errors. `request/header` shows provider/model/effort (camelCase `reasoningEffort`).
+
+- Sandbox friction (2026-11-30, session 063f3cf5): every command touching files outside the session workspace — even read-only grep — needs a per-command escalation to danger-full-access with a justification and a user approval (6 approvals in a 9-call task; 2 calls rejected for a missing justification).
