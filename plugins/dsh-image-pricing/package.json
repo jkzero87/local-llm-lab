@@ -1,0 +1,12 @@
+{
+  "name": "dsh-image-pricing",
+  "version": "0.1.0",
+  "description": "Gives the token meter the real cost of request images on configured routes",
+  "type": "module",
+  "main": "lib/index.js",
+  "files": ["lib/index.js", "cordis.patch.yml"],
+  "scripts": { "test": "node --test test/*.test.js" },
+  "license": "MIT",
+  "engines": { "node": ">=20" },
+  "dsh": { "bundle": { "patch": "cordis.patch.yml" } }
+}
