@@ -14,6 +14,7 @@ Daily model since 2026-11-30: Inkling 2 Mini GSQ-RCO IQ3_S + ISTA DSpark (n-max 
 7. **kb/tools/append_run.py has no --help** (crashes with a JSON error): add usage text.
 8. ~~Two uncommitted files~~ DONE 2026-11-30: both were deliberate live work (preset checklist used by the desktop app; API key in tokenize_cache) and are now committed.
 9. **Publish the knowledge base**: merge branch kb into main and push (after item 8).
+10. Basalt wired into dsh (manifiestate_basalt, provider basalt-local). Pending: one long real dsh session with images and compaction past 90K before making it the default.
 
 ## Do NOT
 - Do not delete ~/.dsh: ~/.local/share/deepseek-harness/AGENTS.md is a symlink to ~/.dsh/AGENTS.md (the agent's working rules live there).

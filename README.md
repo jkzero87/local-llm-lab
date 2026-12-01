@@ -16,6 +16,7 @@ Ryzen 5 5600G, 61 GB RAM visible to the OS, DDR4-3200 dual channel, PCIe 3.0 x8
 
 Flash-Next and the Qwen3.5-4B are no longer on disk; their measurements stay in
 the entries below and in kb/.
+Also on disk but not served: Qwen3.5-9B checkpoints (base, MTP, MTP Q8_0), the base model for the Spanish-reasoning fine-tuning project in ~/es-reasoning-finetune.
 
 **Builds.** llama.cpp build 10751 (`3466812d1`) for the 27B; llama.cpp b12868
 (`3e23348af`, separate worktree `~/llama.cpp-inkling`) for Inkling 2 Mini;
