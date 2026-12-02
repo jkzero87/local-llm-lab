@@ -87,10 +87,13 @@
 - id: tool-web
   disabled: false
   config:
-    # manos change (not in the desktop row): the desktop gets web_search from the standard-light preset,
-    # which headless cannot select (no preset registry), so the host row serves search too.
+    # manos change (not in the desktop row): this row plays the standard-light preset's tool-web row
+    # (search on, fetch off, searchTimeoutMs 60000), because headless selects no preset (see the
+    # standard-light section at the end). web_fetch comes from the root web-fetch-focus row there; a
+    # second web_fetch registered here would be a duplicate in the same scope and fail at load.
     search: true
-    fetch: true
+    fetch: false
+    searchTimeoutMs: 60000
     fetchTimeoutMs: 60000
     # Text cap on the converted page (tool-web fix 42a098b5a6, linux-port; without it the cap cuts raw HTML).
     # 20k chars of text = ~5.5-7k tokens (measured 2026-10-13); covers both rock pages' answers (12.5k, 16.9k).
@@ -179,3 +182,70 @@
                   outputReserveTokens: 2048
                   safetyMarginTokens: 6144
                   compactionRetries: 2
+
+# ---- standard-light, replicated at root (manos, 2026-12-02) ----
+# The desktop's model-facing rows come from the agent-preset registry default (web-app bundle,
+# packages/bundle/web-app/cordis.patch.yml:630) = standard-light (dsh-preset-standard-light/cordis.patch.yml,
+# row preset-standard-light). The headless bundle composes no preset roster, so the preset rows sit inert
+# here and the model gets the root rows. These rows make the root match standard-light's plugins:
+#   persona            -> system-prompt personaPrefix/personaSuffix (the desktop suffix is the Electron
+#                         branch of the preset's !!js; headless is not Electron, so it is copied as text)
+#   compaction group   -> compaction-select at root in place of compaction-basic (same config)
+#   tool-web           -> host tool-web row above (search only)
+#   web-fetch-focus    -> root row below (same config)
+#   planning, tool-ask-user -> not applicable headless (need a user to switch modes / answer)
+#   not in standard-light -> goal, subagent, agent-team and workflow rows disabled below
+# Re-copy when dsh-preset-standard-light/cordis.patch.yml changes.
+- id: system-prompt
+  config:
+    personaPrefix: You are a coding agent powered by the {{model}} model.
+    personaSuffix: 'INKLING PROFILE (rules that come from failures seen in Inkling sessions; ledger in ~/local-llm-lab/rules/LEDGER.md): I1) Before trusting a count or a search over a log, check whether your own commands or the task text can be the match, and filter to the record type that matters before counting.'
+- id: compaction-basic
+  disabled: true
+- insert:
+    - id: compaction-select
+      name: dsh-compaction-select
+      config:
+        maxTokens: 8192
+        outputReserveTokens: 2048
+        safetyMarginTokens: 6144
+        compactionRetries: 2
+    - id: web-fetch-focus
+      name: dsh-preset-standard-light/lib/web-fetch-focus.mjs
+      config:
+        budgetTokens: 1200
+        skimBudgetTokens: 1600
+        fallbackTokens: 3000
+        charsPerToken: 3.5
+        timeoutMs: 20000
+        maxSourceChars: 800000
+- id: goal
+  disabled: true
+- id: goal-round-driver
+  disabled: true
+- id: command-goal
+  disabled: true
+- id: tool-goal
+  disabled: true
+- id: subagent
+  disabled: true
+- id: agent-team
+  disabled: true
+- id: tool-agent-team
+  disabled: true
+- id: subagent-spawn-in-process
+  disabled: true
+- id: subagent-fork-in-process
+  disabled: true
+- id: tool-subagent-control
+  disabled: true
+- id: tool-subagent
+  disabled: true
+- id: tool-subagent-fork
+  disabled: true
+- id: ptc-runtime
+  disabled: true
+- id: workflow-ptc
+  disabled: true
+- id: tool-workflow
+  disabled: true
