@@ -214,6 +214,9 @@ class TaskManager:
             raise TaskError(str(error)) from error
         if not prompt or not prompt.strip():
             raise TaskError("prompt is empty")
+        wrapper = self.config["dsh"].get("wrapper", [])
+        if "--tmpfs" in wrapper and Path("/tmp") in (repo_path, *repo_path.parents):
+            raise TaskError(f"repo {repo_path} is under /tmp, which the task wrapper replaces with a private tmpfs")
         with self.lock:
             running = self.running_task()
             if running:
@@ -230,10 +233,11 @@ class TaskManager:
             _, dirty = _git(repo_path, "status", "--porcelain")
 
             dsh = self.config["dsh"]
-            argv = [a.replace("{manos_dir}", str(self.manos_dir)) for a in dsh["command"]]
+            command = [a.replace("{manos_dir}", str(self.manos_dir)) for a in dsh["command"]]
+            argv = [*dsh.get("wrapper", []), *command]
             env = dict(os.environ)
             env.update(dsh.get("env", {}))
-            env["PATH"] = str(Path(argv[0]).parent) + os.pathsep + env.get("PATH", "/usr/bin:/bin")
+            env["PATH"] = str(Path(command[0]).parent) + os.pathsep + env.get("PATH", "/usr/bin:/bin")
             with (run_dir / "prompt.txt").open("rb") as stdin, \
                     (run_dir / "transcript.jsonl").open("wb") as stdout, \
                     (run_dir / "stderr.txt").open("wb") as stderr:

@@ -140,3 +140,46 @@ def test_task_status_enforces_deadline(setup):
     assert status["status"] == "failed" and "deadline" in status["note"]
     assert _gone(pid)
     assert "deadline" in other.report(task_id)
+
+
+BWRAP = "/usr/bin/bwrap"
+WRAPPER = [BWRAP, "--dev-bind", "/", "/", "--tmpfs", "/tmp", "--"]
+
+
+@pytest.mark.skipif(not Path(BWRAP).exists(), reason="bubblewrap not installed")
+def test_wrapper_gives_the_task_a_private_tmp(setup, tmp_path):
+    manager, repo = setup
+    marker = f"/tmp/manos-wrapper-test-{tmp_path.name}.txt"
+    fake = tmp_path / "tmp_writer.py"
+    fake.write_text(
+        "import json, pathlib\n"
+        f"pathlib.Path({marker!r}).write_text('inside')\n"
+        f"seen = pathlib.Path({marker!r}).read_text()\n"
+        "print(json.dumps({'type': 'final', 'reason': {'kind': 'completed'}, 'text': 'saw ' + seen}), flush=True)\n"
+    )
+    manager.config["dsh"] = {"wrapper": WRAPPER, "command": [sys.executable, str(fake)], "env": {"TMPDIR": "/tmp"}}
+    task_id = manager.start(str(repo), "write tmp")["task_id"]
+    assert wait(manager, task_id)["status"] == "done"
+    assert "saw inside" in manager.report(task_id)
+    assert not Path(marker).exists()
+
+
+@pytest.mark.skipif(not Path(BWRAP).exists(), reason="bubblewrap not installed")
+def test_stop_kills_the_wrapped_tree(setup):
+    manager, repo = setup
+    manager.config["dsh"]["wrapper"] = WRAPPER
+    task_id = manager.start(str(repo), "sleep please")["task_id"]
+    time.sleep(0.5)
+    pid = json.loads((manager.runs / task_id / "meta.json").read_text())["pid"]
+    children = subprocess.run(["pgrep", "-g", str(pid)], capture_output=True, text=True).stdout.split()
+    assert len(children) >= 2  # bwrap and the task under it share the process group
+    assert manager.stop(task_id)["status"] == "stopped"
+    assert all(_gone(child) for child in children)
+
+
+def test_refuses_repo_under_tmp_with_wrapper(setup):
+    manager, _ = setup
+    manager.config["dsh"]["wrapper"] = WRAPPER
+    manager.config["allowed_repos"].append("/tmp")
+    with pytest.raises(TaskError, match="private tmpfs"):
+        manager.start("/tmp", "x")
