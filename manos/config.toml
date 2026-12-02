@@ -1,0 +1,35 @@
+# manos configuration. Paths are absolute; ~ is expanded.
+allowed_repos = [
+  "/home/jkzero/es-audit",
+  "/home/jkzero/local-llm-lab",
+  "/home/jkzero/jira-rag",
+  "/home/jkzero/es-reasoning-finetune",
+]
+basalt_url = "http://127.0.0.1:8093"
+# Read only to build the Authorization header; never printed.
+api_key_file = "~/.config/llama/api_key"
+report_cap_chars = 12000
+task_timeout_min = 60
+check_output_cap_chars = 8000
+check_timeout_s = 30
+
+# dsh headless command (PART 0). The prompt is sent on stdin ("-");
+# {manos_dir} is replaced with this directory. cwd is the task's repo.
+[dsh]
+command = [
+  "/home/jkzero/.local/node-current/bin/node",
+  "--import", "file:///home/jkzero/deepseek-harness/node_modules/tsx/dist/esm/index.mjs",
+  "/home/jkzero/deepseek-harness/apps/cli/src/bin.ts",
+  "--profile", "headless",
+  "--patch", "{manos_dir}/dsh-basalt.overlay.yml",
+  "--json",
+  "--approval-policy", "never",
+  "-",
+]
+
+[dsh.env]
+# The desktop app's DSH home: its .env holds LLAMACPP_LOCAL_API_KEY and its
+# sessions/ dir receives each task's persisted Session.
+DSH_HOME = "/home/jkzero/.local/share/deepseek-harness"
+# tsx resolves the repo's path aliases only through this tsconfig when cwd is elsewhere.
+TSX_TSCONFIG_PATH = "/home/jkzero/deepseek-harness/tsconfig.json"

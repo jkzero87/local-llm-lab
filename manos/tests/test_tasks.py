@@ -1,0 +1,102 @@
+"""Task lifecycle with a fake dsh: report contents, diff since start, truncation, stop."""
+
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tasks import TaskError, TaskManager  # noqa: E402
+
+FAKE_DSH = r'''
+import json, sys, time, pathlib
+prompt = sys.stdin.read()
+def emit(**event): print(json.dumps(event), flush=True)
+emit(type="session", sessionId="session-fake", cwd=".")
+if "sleep" in prompt:
+    emit(type="tool_call", callId="c0", tool="bash", input={"command": "sleep 60"})
+    time.sleep(60)
+pathlib.Path("tracked.txt").write_text("changed\n" + "y" * 30000)
+pathlib.Path("new.txt").write_text("brand new\n")
+emit(type="tool_call", callId="c1", tool="bash", input={"command": "false " + "a" * 400})
+emit(type="tool_result", callId="c1", status="completed", result="boom\n[exit code: 2]" + "r" * 500)
+emit(type="tool_call", callId="c2", tool="write", input={"path": "new.txt"})
+emit(type="tool_result", callId="c2", status="error", result="denied", error={"name": "HarnessError", "code": "DENIED"})
+emit(type="final", sessionId="session-fake", reason={"kind": "completed"}, text="All done.")
+'''
+
+
+@pytest.fixture()
+def setup(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    (repo / "tracked.txt").write_text("original\n")
+    (repo / "dirty.txt").write_text("v1\n")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run([*git, "commit", "-qm", "init"], cwd=repo, check=True)
+    (repo / "dirty.txt").write_text("v2 before task\n")
+    fake = tmp_path / "fake_dsh.py"
+    fake.write_text(FAKE_DSH)
+    manos = tmp_path / "manos"
+    manos.mkdir()
+    config = {
+        "allowed_repos": [str(repo)],
+        "report_cap_chars": 3000,
+        "task_timeout_min": 5,
+        "dsh": {"command": [sys.executable, str(fake)], "env": {}},
+    }
+    return TaskManager(config, manos), repo
+
+
+def wait(manager, task_id, timeout=20):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        status = manager.status(task_id)
+        if status["status"] != "running":
+            return status
+        time.sleep(0.1)
+    raise AssertionError("task did not finish")
+
+
+def test_report_shows_calls_and_diff_since_start(setup):
+    manager, repo = setup
+    task_id = manager.start(str(repo), "edit things")["task_id"]
+    status = wait(manager, task_id)
+    assert status["status"] == "done" and status["tool_calls"] == 2 and status["last_tool"] == "write"
+    report = manager.report(task_id)
+    assert len(report) <= 3000
+    assert "All done." in report
+    assert "-> ok exit=2 |" in report
+    assert "-> error[DENIED]" in report
+    assert "TRUNCATED" in report
+    assert "tracked.txt" in report and "new.txt" in report
+    assert "dirty.txt" not in report.split("## git diff --stat")[1]  # pre-existing change is in the baseline
+    meta = json.loads((manager.runs / task_id / "meta.json").read_text())
+    assert meta["status"] == "done" and meta["report_chars"] == len(report)
+    for name in ("prompt.txt", "transcript.jsonl", "report.txt", "meta.json"):
+        assert (manager.runs / task_id / name).exists()
+
+
+def test_refuses_second_task_and_stop_kills(setup):
+    manager, repo = setup
+    task_id = manager.start(str(repo), "sleep please")["task_id"]
+    time.sleep(0.5)
+    with pytest.raises(TaskError, match="still running"):
+        manager.start(str(repo), "another")
+    pid = json.loads((manager.runs / task_id / "meta.json").read_text())["pid"]
+    status = manager.stop(task_id)
+    assert status["status"] == "stopped"
+    assert subprocess.run(["kill", "-0", str(pid)], capture_output=True).returncode != 0
+    assert (repo / "tracked.txt").read_text() == "original\n"
+
+
+def test_refuses_repo_outside_list(setup, tmp_path):
+    manager, _ = setup
+    with pytest.raises(TaskError, match="not in allowed_repos"):
+        manager.start(str(tmp_path), "x")

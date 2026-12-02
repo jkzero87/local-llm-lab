@@ -1,0 +1,30 @@
+# manos: point the shipped headless profile at Basalt; copied from the desktop profile (profiles/desktop/cordis.patch.yml).
+# The API key comes from $DSH_HOME/.env (LLAMACPP_LOCAL_API_KEY); no secret lives here.
+- id: llm-pi-ai
+  config:
+    providers:
+      basalt-local:
+        displayName: basalt-local
+        apiKeyEnv: LLAMACPP_LOCAL_API_KEY
+        api: openai-completions
+        baseURL: http://127.0.0.1:8093/v1
+        streamIdleTimeoutMs: 900000
+        compat:
+          supportsReasoningEffort: true
+        models:
+          - id: inkling-2-mini-basalt
+            name: "Inkling 2 Mini NVFP4 · Basalt 128K"
+            contextWindow: 131072
+            maxTokens: 126976
+            input: [ text, image ]
+            reasoningEfforts:
+              off: none
+              low: low
+              medium: medium
+              high: high
+              xhigh: xhigh
+- id: agent-default-model
+  config:
+    provider: basalt-local
+    model: inkling-2-mini-basalt
+    reasoningEffort: medium
