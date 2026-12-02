@@ -59,3 +59,4 @@ Layers: BASE = `~/.dsh/AGENTS.md` (every model). INKLING = desktop suffix of pre
 | OG13 | global | The serving model is Inkling 2 Mini on Basalt :8093, 131072 context; :8092 is the backup. | global rule 13 (pre-2026-12-01) | archived 2026-12-01: model-specific fact, not in BASE |
 | OG19 | global | PR body: use gh api PATCH, not gh pr edit --body. | global rule 19 (audit 2026-11-26) | archived 2026-12-01: not carried into BASE or 27B |
 | OR3-OR6, OR9, ORinf | REPO | es-reasoning-finetune rules 3 (ports), 4 (push), 5 (numbers), 6 (STOP), 9 (tasks from Juan) and "Cómo informar". | es-reasoning-finetune AGENTS.md before 2026-12-01 | archived 2026-12-01: covered by BASE (B1, B2, B12, B11, B10, B16) |
+| B2-fix | BASE | Rule 2 changed 2026-12-01: "never push" -> "never push unless the task explicitly asks for it". | conflict found while publishing es-audit (2026-12-01, Inkling) | active |
