@@ -18,11 +18,11 @@ Tools: `stack_status`, `task_start(repo, prompt)`, `task_status(task_id)`, `task
 
 - `config.toml` is re-read on every tool call, so edits (for example to `allowed_repos`) apply without restarting the Claude app. If the file stops parsing, the tools keep the last good config and add a `config_warning`.
 - `read_only_repos` (now `~/deepseek-harness`, Juan's working checkout): `task_start` replaces the `--permission-mode` value with `[dsh] read_only_permission_mode` (`read-only`, the base bundle's preset with `sandbox: read-only`, `packages/bundle/base/cordis.patch.yml:269-270` in the pinned runtime). `check` accepts these repos too.
-- manos writes nothing into a read-only repo: no `git stash create` snapshot, and every git call runs with `GIT_OPTIONAL_LOCKS=0` (no index refresh). The report compares `git diff HEAD` at the end with the copy saved at start (`runs/<task_id>/baseline.diff`), plus new untracked files; for a read-only task it should always say `(no changes)`.
+- manos writes nothing into a read-only repo: no snapshot objects and no index refresh (`GIT_OPTIONAL_LOCKS=0` on every git call). The report shows what the task actually did: the commits it made, the files those commits changed and the uncommitted changes at the end.
 
 ## Runs and limits
 
-- Each task writes `runs/<task_id>/` (prompt.txt, transcript.jsonl, stderr.txt, report.txt, meta.json). The diff in a report is taken against the working tree as it was when the task started (`git stash create` snapshot), plus new untracked files.
+- Each task writes `runs/<task_id>/` (prompt.txt, transcript.jsonl, stderr.txt, report.txt, meta.json). The report's git part opens with `branch at start: X, branch at end: Y`, then lists `## Commits made during the task` (git log of `<start HEAD>..HEAD` on the branch current at the end; when HEAD moved to another branch, commits reachable from the final HEAD created since the task started), `## Files changed by those commits`, and `## Uncommitted changes at the end` (`git status --short`, `git diff --stat HEAD` and the full `git diff HEAD`, capped).
 - `meta.json` stores `deadline_ts` (start + `task_timeout_min`). Every server instance enforces it on startup and on every status or report call: it kills the process group and marks the task failed.
 - `check` runs without a shell; see `checker.py` for the allowlist and the secret-file exclusions. `rg` comes from the venv's `ripgrep` wheel.
 

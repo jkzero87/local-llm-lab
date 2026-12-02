@@ -7,16 +7,15 @@ whole tree, and it survives a restart of the MCP server; a later server reads
 the state back from meta.json and the transcript.
 
 A repo in `read_only_repos` runs with dsh's read-only permission preset, and
-manos itself writes nothing there: no `git stash create` snapshot (that would
-add objects to its .git) and no index refresh (GIT_OPTIONAL_LOCKS=0). Its
-report compares `git diff HEAD` and the untracked files at the end with the
-copies saved at the start (runs/<task_id>/baseline.diff).
+manos itself writes nothing there: no snapshot (`git stash create`) and no
+index refresh (GIT_OPTIONAL_LOCKS=0). The report shows what the task actually did:
+the commits it made, the files those commits changed and the uncommitted changes
+at the end of the task.
 """
 
 from __future__ import annotations
 
 import datetime as dt
-import difflib
 import json
 import os
 import re
@@ -63,21 +62,6 @@ def _git(repo: Path, *args: str) -> tuple[int, str]:
     env["GIT_OPTIONAL_LOCKS"] = "0"
     proc = subprocess.run(["git", "--no-pager", *args], cwd=repo, capture_output=True, text=True, env=env, errors="replace")
     return proc.returncode, proc.stdout + (proc.stderr if proc.returncode else "")
-
-
-def _untracked(repo: Path) -> list[str]:
-    code, out = _git(repo, "ls-files", "--others", "--exclude-standard")
-    return out.splitlines() if code == 0 else []
-
-
-def _per_file(diff: str) -> dict[str, str]:
-    """Split `git diff` output into {path: that file's section}."""
-    sections: dict[str, str] = {}
-    for chunk in re.split(r"^(?=diff --git )", diff, flags=re.M):
-        match = re.match(r"diff --git a/(.*?) b/", chunk)
-        if match:
-            sections[match.group(1)] = chunk
-    return sections
 
 
 def parse_transcript(path: Path) -> dict:
@@ -261,13 +245,8 @@ class TaskManager:
 
             code, head = _git(repo_path, "rev-parse", "HEAD")
             head = head.strip() if code == 0 else None
-            if read_only:
-                snapshot = None
-                (run_dir / "baseline.diff").write_text(_git(repo_path, "diff", "--binary", head)[1] if head else "")
-            else:
-                code, snapshot = _git(repo_path, "stash", "create")
-                snapshot = snapshot.strip() if code == 0 and snapshot.strip() else head
-            _, dirty = _git(repo_path, "status", "--porcelain")
+            _, branch_out = _git(repo_path, "branch", "--show-current")
+            start_branch = branch_out.strip() or "(detached)"
 
             dsh = self.config["dsh"]
             argv = self._command(read_only)
@@ -295,10 +274,8 @@ class TaskManager:
                 "tool_calls": 0,
                 "report_chars": None,
                 "session_id": None,
-                "baseline_head": head,
-                "baseline_snapshot": snapshot,
-                "baseline_dirty": dirty.splitlines(),
-                "baseline_untracked": _untracked(repo_path),
+                "start_head": head,
+                "start_branch": start_branch,
                 "command": argv,
             }
             deadline_ts = meta["start_ts"] + float(self.config["task_timeout_min"]) * 60
@@ -406,31 +383,67 @@ class TaskManager:
             result["exit_code"] = meta.get("exit_code")
         return result
 
-    @staticmethod
-    def _read_only_diff(run_dir: Path, repo: Path, meta: dict) -> tuple[str, str]:
-        """Changes since start in a read-only repo, found without writing to it.
+    def _commits_during_task(self, repo: Path, meta: dict, end_branch: str | None, start_iso: str | None, end_head: str | None) -> list[str]:
+        """Commits made during the task, as ['<short-hash> <subject>'] lines.
 
-        The tracked part is a diff between the `git diff HEAD` saved at start and the
-        current one; new untracked files are added by the caller. Both should be empty.
+        Uses `git log --oneline <start_HEAD>..HEAD` while the branch did not
+        change; when HEAD moved to a different branch the ancestry range is
+        unreliable, so fall back to the commits reachable from the final HEAD
+        created after the task start time (`--since`, de-duplicated).
         """
-        head = meta.get("baseline_head")
-        if not head:
-            return "(no baseline commit; repository has no HEAD)", ""
-        notes = []
-        code, now_head = _git(repo, "rev-parse", "HEAD")
-        if code == 0 and now_head.strip() != head:
-            notes.append(f"HEAD moved during the task: {head[:12]} -> {now_head.strip()[:12]}")
-        before = (run_dir / "baseline.diff").read_text(errors="replace")
-        after = _git(repo, "diff", "--binary", head)[1]
-        if before == after:
-            return "\n".join(notes), ""
-        old, new = _per_file(before), _per_file(after)
-        changed = sorted(name for name in old.keys() | new.keys() if old.get(name) != new.get(name))
-        diff = "".join(difflib.unified_diff(before.splitlines(True), after.splitlines(True),
-                                            "git diff HEAD at task start", "git diff HEAD now"))
-        notes.append("tracked files changed during the task (diff of `git diff HEAD` at start vs now):")
-        notes += [f"  {name}" for name in changed]
-        return "\n".join(notes), diff
+        start_head = meta.get("start_head") or meta.get("baseline_head")
+        start_branch = meta.get("start_branch") or ""
+        same_branch = bool(start_branch) and bool(end_branch) and start_branch == end_branch
+        if start_head and end_head and same_branch:
+            if start_head == end_head:
+                return []
+            code, out = _git(repo, "log", "--oneline", f"{start_head}..HEAD")
+            if code == 0:
+                return [line.strip() for line in out.splitlines() if line.strip()]
+        # HEAD moved to another branch (or no baseline): the ancestry range is unreliable.
+        return self._time_filtered_commits(repo, start_iso, end_head, start_head)
+
+    def _time_filtered_commits(self, repo: Path, start_iso: str | None, end_head: str | None, start_head: str | None = None) -> list[str]:
+        if not start_iso or not end_head:
+            return []
+        code, reach = _git(repo, "rev-list", "HEAD")
+        reachable = set(reach.split()) if code == 0 else set()
+        if not reachable:
+            return []
+        before = set()
+        if start_head:
+            code, out = _git(repo, "rev-list", start_head)
+            if code == 0:
+                before = set(out.split())
+        code, out = _git(repo, "log", f"--since={start_iso}", "--format=%H %s", "--all")
+        if code != 0:
+            return []
+        commits = []
+        seen = set()
+        for line in out.splitlines():
+            commit, _, subject = line.partition(" ")
+            commit = commit.strip()
+            if not commit or commit in seen or commit not in reachable or commit in before:
+                continue
+            seen.add(commit)
+            commits.append(f"{commit[:10]} {subject}" if subject else commit[:10])
+        return commits
+
+    def _files_for_commits(self, repo: Path, commits: list[str]) -> str:
+        body = ""
+        for line in commits:
+            commit = line.split()[0]
+            _, stat = _git(repo, "show", "--stat", "--format=%h %s", commit)
+            if stat.strip():
+                body += stat.strip() + "\n\n"
+        return body.strip()
+
+    def _uncommitted_changes(self, repo: Path) -> str:
+        _, status = _git(repo, "status", "--short")
+        _, stat = _git(repo, "diff", "--stat", "HEAD")
+        _, diff = _git(repo, "diff", "HEAD")
+        parts = [status.strip(), stat.strip(), diff.strip()]
+        return "\n".join(p for p in parts if p) or "(none)"
 
     def report(self, task_id: str) -> str:
         meta = self._refresh(task_id)
@@ -460,37 +473,30 @@ class TaskManager:
         final = info["final_text"] if info["final_text"] is not None else (info["last_text"] or "(no assistant message)")
         tools = "\n".join(call_line(i, c) for i, c in enumerate(info["calls"], 1)) or "(none)"
 
-        base = meta.get("baseline_snapshot") or meta.get("baseline_head")
-        if meta.get("read_only"):
-            stat, diff = self._read_only_diff(run_dir, repo, meta)
-        elif base:
-            _, stat = _git(repo, "diff", "--stat", base)
-            _, diff = _git(repo, "diff", base)
-        else:
-            stat, diff = "(no baseline commit; repository has no HEAD)", ""
-        new_files = sorted(set(_untracked(repo)) - set(meta.get("baseline_untracked") or []))
-        if new_files:
-            stat += "\nnew untracked files:\n" + "\n".join(f"  {f}" for f in new_files)
-            for name in new_files:
-                _, file_diff = _git(repo, "diff", "--no-index", "--", "/dev/null", name)
-                diff += file_diff
-        stat = stat.strip() or "(no changes)"
-        diff = diff.strip() or "(no changes)"
-        if meta.get("baseline_dirty") and not meta.get("read_only"):
-            stat = (f"baseline: diff is against the working tree as it was at task start; "
-                    f"{len(meta['baseline_dirty'])} paths were already dirty then.\n") + stat
+        start_branch = meta.get("start_branch") or "(unknown)"
+        start_iso = meta.get("start")
+        _, end_branch_out = _git(repo, "branch", "--show-current")
+        end_branch = end_branch_out.strip() or "(detached HEAD)"
+        code, end_head_out = _git(repo, "rev-parse", "HEAD")
+        end_head = end_head_out.strip() if code == 0 else None
+        commits = self._commits_during_task(repo, meta, end_branch, start_iso, end_head)
+        files_body = self._files_for_commits(repo, commits) or "(none)"
+        uncommitted = self._uncommitted_changes(repo)
 
         budget = cap - len(header)
         parts = [header]
         for title, body, share in (
             ("Final assistant message", final, 0.30),
             (f"Tool calls ({len(info['calls'])})", tools, 0.35),
-            ("git diff --stat", stat, 0.10),
         ):
             section = _section(title, body, int(cap * share))
             parts.append(section)
             budget -= len(section)
-        parts.append(_section("git diff", diff, max(budget, 0)))
+        parts.append(f"branch at start: {start_branch}, branch at end: {end_branch}\n\n")
+        commits_section = _section("Commits made during the task", "\n".join(commits) if commits else "(none)", int(cap * 0.08))
+        files_section = _section("Files changed by those commits", files_body, int(cap * 0.08))
+        uncommitted_section = _section("Uncommitted changes at the end", uncommitted, max(budget - len(commits_section) - len(files_section), 0))
+        parts.extend([commits_section, files_section, uncommitted_section])
         report = "".join(parts)
         if len(report) > cap:
             report = report[: cap - 40] + "\n... [TRUNCATED: report cap]\n"

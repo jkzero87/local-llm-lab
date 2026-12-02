@@ -1,6 +1,7 @@
-"""Task lifecycle with a fake dsh: report contents, diff since start, truncation, stop."""
+"""Task lifecycle with a fake dsh: report contents, commits made during the task, truncation, stop."""
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -64,7 +65,7 @@ def wait(manager, task_id, timeout=20):
     raise AssertionError("task did not finish")
 
 
-def test_report_shows_calls_and_diff_since_start(setup):
+def test_report_shows_calls_and_uncommitted_changes(setup):
     manager, repo = setup
     task_id = manager.start(str(repo), "edit things")["task_id"]
     status = wait(manager, task_id)
@@ -76,7 +77,9 @@ def test_report_shows_calls_and_diff_since_start(setup):
     assert "-> error[DENIED]" in report
     assert "TRUNCATED" in report
     assert "tracked.txt" in report and "new.txt" in report
-    assert "dirty.txt" not in report.split("## git diff --stat")[1]  # pre-existing change is in the baseline
+    commits_section = report.split("## Commits made during the task")[1].split("## Files changed")[0]
+    files_section = report.split("## Files changed by those commits")[1].split("## Uncommitted")[0]
+    assert "dirty.txt" not in commits_section and "dirty.txt" not in files_section  # pre-existing change is not the task's
     meta = json.loads((manager.runs / task_id / "meta.json").read_text())
     assert meta["status"] == "done" and meta["report_chars"] == len(report) and meta["tool_calls"] == 2
     for name in ("prompt.txt", "transcript.jsonl", "report.txt", "meta.json"):
@@ -220,9 +223,9 @@ def test_read_only_repo_uses_read_only_preset_and_writes_nothing(setup, tmp_path
     assert argv[argv.index("--permission-mode") + 1] == "read-only"
     report = manager.report(started["task_id"])
     assert "(read-only)" in report
-    stat = report.split("## git diff --stat\n")[1].split("\n\n")[0]
-    diff = report.split("## git diff\n")[1]
-    assert stat == "(no changes)" and diff.startswith("(no changes)")  # dirty.txt was dirty before; not a change
+    uncommitted = report.split("## Uncommitted changes at the end")[1]  # dirty.txt was dirty before; not a task write
+    assert "tracked.txt" not in uncommitted and "new.txt" not in uncommitted
+    assert "dirty.txt" in uncommitted
     assert _git_dir_state(repo) == before  # no stash objects, no index refresh
 
 
@@ -234,9 +237,9 @@ def test_read_only_report_shows_writes_that_happen(setup, tmp_path):
     task_id = manager.start(str(repo), "edit things")["task_id"]
     assert wait(manager, task_id)["status"] == "done"
     report = manager.report(task_id)
-    stat = report.split("## git diff --stat\n")[1].split("\n\n")[0]
-    assert "  tracked.txt" in stat and "  new.txt" in stat
-    assert "dirty.txt" not in stat  # already dirty at start, unchanged by the task
+    uncommitted = report.split("## Uncommitted changes at the end")[1]
+    assert "tracked.txt" in uncommitted and "new.txt" in uncommitted
+    assert "dirty.txt" in uncommitted  # pre-existing edit at the end; no task write made it appear
 
 
 def test_read_only_needs_a_permission_mode_to_override(setup):
@@ -244,3 +247,115 @@ def test_read_only_needs_a_permission_mode_to_override(setup):
     manager.config["read_only_repos"] = [str(repo)]
     with pytest.raises(TaskError, match="no --permission-mode"):
         manager.start(str(repo), "x")
+
+
+def _fresh_manager(tmp_path, fake_source):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    (repo / "tracked.txt").write_text("original\n")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"], cwd=repo, check=True)
+    fake = tmp_path / "fake_dsh.py"
+    fake.write_text(fake_source)
+    manos = tmp_path / "manos"
+    manos.mkdir()
+    config = {
+        "allowed_repos": [str(repo)],
+        "report_cap_chars": 3000,
+        "task_timeout_min": 5,
+        "dsh": {"command": [sys.executable, str(fake)], "env": {}},
+    }
+    return TaskManager(config, manos), repo
+
+
+def _section(report, title, next_title=None):
+    body = report.split(f"## {title}")[1]
+    if next_title:
+        body = body.split(f"## {next_title}")[0]
+    return body
+
+
+FAKE_COMMIT_ON_NEW_BRANCH = r'''
+import json, pathlib, subprocess, sys
+sys.stdin.read()
+subprocess.run(["git", "switch", "-q", "-c", "feat", "other"], capture_output=True, text=True, check=True)
+pathlib.Path("x.txt").write_text("x\n")
+subprocess.run(["git", "add", "x.txt"], capture_output=True, text=True, check=True)
+subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "my commit"],
+               capture_output=True, text=True, check=True)
+print(json.dumps({"type": "final", "reason": {"kind": "completed"}, "text": "done"}), flush=True)
+'''
+
+
+def test_report_lists_only_the_commit_made_on_a_new_branch(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    old_env = {"GIT_AUTHOR_DATE": "2026-01-01T00:00:00-05:00", "GIT_COMMITTER_DATE": "2026-01-01T00:00:00-05:00"}
+    old = {"GIT_AUTHOR_DATE": "2026-01-01T00:00:00-05:00", "GIT_COMMITTER_DATE": "2026-01-01T00:00:00-05:00"}
+    (repo / "base.txt").write_text("base\n")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"], cwd=repo, check=True, env={**os.environ, **old})
+    subprocess.run(["git", "checkout", "-q", "-b", "other"], cwd=repo, check=True)
+    subprocess.run(["git", "rm", "-q", "base.txt"], cwd=repo, check=True)
+    (repo / "other.txt").write_text("other\n")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "other"], cwd=repo, check=True, env={**os.environ, **old})
+    subprocess.run(["git", "checkout", "-q", "main"], cwd=repo, check=True)
+    fake = tmp_path / "fake_dsh.py"
+    fake.write_text(FAKE_COMMIT_ON_NEW_BRANCH)
+    manos = tmp_path / "manos"
+    manos.mkdir()
+    config = {
+        "allowed_repos": [str(repo)],
+        "report_cap_chars": 3000,
+        "task_timeout_min": 5,
+        "dsh": {"command": [sys.executable, str(fake)], "env": {}},
+    }
+    manager = TaskManager(config, manos)
+    task_id = manager.start(str(repo), "commit on a new branch")["task_id"]
+    assert wait(manager, task_id)["status"] == "done"
+    report = manager.report(task_id)
+    assert "branch at start: main, branch at end: feat" in report
+    commits = _section(report, "Commits made during the task", "Files changed")
+    assert "my commit" in commits
+    assert "base" not in commits and "other" not in commits
+    files = _section(report, "Files changed by those commits", "Uncommitted")
+    assert "x.txt" in files
+    assert "base.txt" not in files and "other.txt" not in files
+    uncommitted = _section(report, "Uncommitted changes at the end")
+    assert "x.txt" not in uncommitted  # x.txt was committed, not left uncommitted
+
+
+FAKE_NO_CHANGES = r'''
+import json, sys
+sys.stdin.read()
+print(json.dumps({"type": "final", "reason": {"kind": "completed"}, "text": "nothing to do"}), flush=True)
+'''
+
+
+def test_report_shows_uncommitted_edit_under_last_section_only(setup):
+    manager, repo = setup
+    task_id = manager.start(str(repo), "edit things")["task_id"]
+    assert wait(manager, task_id)["status"] == "done"
+    report = manager.report(task_id)
+    commits = _section(report, "Commits made during the task", "Files changed")
+    files = _section(report, "Files changed by those commits", "Uncommitted")
+    assert "(none)" in commits and "(none)" in files
+    uncommitted = _section(report, "Uncommitted changes at the end")
+    assert "tracked.txt" in uncommitted and "new.txt" in uncommitted
+
+
+def test_report_with_no_changes_says_none_everywhere(tmp_path):
+    manager, repo = _fresh_manager(tmp_path, FAKE_NO_CHANGES)
+    task_id = manager.start(str(repo), "no work")["task_id"]
+    assert wait(manager, task_id)["status"] == "done"
+    report = manager.report(task_id)
+    assert "branch at start: main, branch at end: main" in report
+    commits = _section(report, "Commits made during the task", "Files changed")
+    files = _section(report, "Files changed by those commits", "Uncommitted")
+    uncommitted = _section(report, "Uncommitted changes at the end")
+    assert "(none)" in commits
+    assert "(none)" in files
+    assert "(none)" in uncommitted
