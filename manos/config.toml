@@ -13,16 +13,19 @@ task_timeout_min = 60
 check_output_cap_chars = 8000
 check_timeout_s = 30
 
-# dsh headless command (PART 0). The prompt is sent on stdin ("-");
-# {manos_dir} is replaced with this directory. cwd is the task's repo.
+# dsh headless command, run from a git worktree pinned at the commit the installed
+# desktop app (0.2.2-rc.5 port) was built from: 42e00a3b652825931abdfc534dffc709f8194ed5.
+# workspace-write: the sandbox lets the agent write only inside the task repo (cwd).
+# The prompt is sent on stdin ("-"); {manos_dir} is replaced with this directory; cwd is the task repo.
 [dsh]
 command = [
   "/home/jkzero/.local/node-current/bin/node",
-  "--import", "file:///home/jkzero/deepseek-harness/node_modules/tsx/dist/esm/index.mjs",
-  "/home/jkzero/deepseek-harness/apps/cli/src/bin.ts",
+  "--import", "file:///home/jkzero/deepseek-harness-worktrees/manos-runtime/node_modules/tsx/dist/esm/index.mjs",
+  "/home/jkzero/deepseek-harness-worktrees/manos-runtime/apps/cli/src/bin.ts",
   "--profile", "headless",
   "--patch", "{manos_dir}/dsh-basalt.overlay.yml",
   "--json",
+  "--permission-mode", "workspace-write",
   "--approval-policy", "never",
   "-",
 ]
@@ -32,4 +35,4 @@ command = [
 # sessions/ dir receives each task's persisted Session.
 DSH_HOME = "/home/jkzero/.local/share/deepseek-harness"
 # tsx resolves the repo's path aliases only through this tsconfig when cwd is elsewhere.
-TSX_TSCONFIG_PATH = "/home/jkzero/deepseek-harness/tsconfig.json"
+TSX_TSCONFIG_PATH = "/home/jkzero/deepseek-harness-worktrees/manos-runtime/tsconfig.json"

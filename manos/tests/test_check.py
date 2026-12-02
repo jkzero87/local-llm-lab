@@ -110,7 +110,79 @@ def test_glob_and_pipe_run(repo):
 
 def test_quoted_glob_is_literal(repo):
     validated = validate(str(repo), "find data -name '*.txt'", allowed(repo))
-    assert validated.pipeline == [["find", "data", "-name", "*.txt"]]
+    assert validated.pipeline[0][-5:] == ["(", "-name", "*.txt", ")", "-print"]
+
+
+@pytest.fixture()
+def planted(repo):
+    """A repo with secrets that a recursive search would otherwise hit."""
+    (repo / ".env").write_text("NEEDLE=leak-from-dotenv\n")
+    (repo / "data" / ".env.local").write_text("NEEDLE=leak-from-env-local\n")
+    (repo / "data" / "API_KEY.txt").write_text("NEEDLE=leak-from-key\n")
+    (repo / "server.pem").write_text("NEEDLE=leak-from-pem\n")
+    (repo / "credentials").mkdir()
+    (repo / "credentials" / "prod.json").write_text("NEEDLE=leak-from-credentials-dir\n")
+    (repo / "data" / "notes.txt").write_text("NEEDLE=visible\n")
+    return repo
+
+
+def run(repo, command):
+    return run_check(validate(str(repo), command, allowed(repo)), 8000, 10)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["grep -rn NEEDLE .", "grep -R NEEDLE", "grep -rn NEEDLE data", "grep -r --include=* NEEDLE ."],
+)
+def test_grep_recursive_skips_secrets(planted, command):
+    out = run(planted, command)
+    assert "visible" in out
+    assert "leak" not in out
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["rg NEEDLE", "rg --hidden NEEDLE", "rg -uuu NEEDLE .", "rg --no-ignore --hidden -n NEEDLE data"],
+)
+def test_rg_skips_secrets(planted, command):
+    out = run(planted, command)
+    assert "visible" in out
+    assert "leak" not in out
+
+
+def test_grep_without_exclusions_would_leak(planted):
+    """Control: plain grep -r reaches every planted secret."""
+    out = subprocess.run(["grep", "-rn", "NEEDLE", "."], cwd=planted, capture_output=True, text=True).stdout
+    assert "leak-from-dotenv" in out and "leak-from-key" in out and "leak-from-credentials-dir" in out
+
+
+def test_rg_without_exclusions_would_leak(planted):
+    """Control: the planted files are reachable when nothing excludes them."""
+    rg = str(Path(sys.prefix) / "bin" / "rg")
+    out = subprocess.run([rg, "-uuu", "NEEDLE", "."], cwd=planted, capture_output=True, text=True).stdout
+    assert "leak-from-dotenv" in out and "leak-from-credentials-dir" in out
+
+
+@pytest.mark.parametrize("command", ["find .", "find . -type f", "find . -maxdepth 2 -name '*'"])
+def test_find_hides_secrets(planted, command):
+    out = run(planted, command)
+    assert "notes.txt" in out
+    for name in (".env", "API_KEY", "server.pem", "credentials"):
+        assert name not in out.split("\n", 2)[2]
+
+
+def test_cat_glob_drops_secrets(planted):
+    out = run(planted, "cat data/*")
+    assert "visible" in out and "leak" not in out
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["cat data/API_KEY.txt", "cat credentials/prod.json", "head .env", "cat data/.env.local", "git show HEAD:.env", "find credentials", "find . -print"],
+)
+def test_explicit_secret_paths_rejected(planted, command):
+    with pytest.raises(CheckRejected):
+        validate(str(planted), command, allowed(planted))
 
 
 def test_output_cap(repo):

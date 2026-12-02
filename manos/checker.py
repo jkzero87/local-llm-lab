@@ -9,8 +9,10 @@ Rules:
 - programs: git (status, diff, log, show), grep, rg, head, tail, wc, ls, cat, find;
 - `|` may join allowed programs; `;`, `&&`, `||`, `&`, redirection, `(` `)` and
   newlines are rejected;
-- path arguments must stay inside the repository, and files that usually hold
-  secrets (.env, *api_key*, *.pem, id_rsa*, *.key) are refused;
+- path arguments must stay inside the repository; secret-looking names
+  (SECRET_PATTERNS: .env*, *key*, *secret*, *token*, *.pem, credentials*, ...)
+  are refused as arguments, dropped from globs, and excluded from recursive
+  grep/rg searches and from find output;
 - per-program write or exec flags are refused (find -delete/-exec, rg --pre,
   git --output/--ext-diff, tail -f, ...).
 Globs (`*`, `?`, `[`) in unquoted arguments are expanded inside the repository;
@@ -24,6 +26,7 @@ import glob
 import os
 import shlex
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,7 +40,27 @@ FORBIDDEN_FLAGS = {
     "tail": {"-f", "-F", "--follow", "--retry"},
     "git": {"--ext-diff", "--output", "--no-index", "-c", "-C", "--git-dir", "--work-tree", "--exec-path"},
 }
-SECRET_PATTERNS = (".env", ".env.*", "*api_key*", "*apikey*", "*.pem", "id_rsa*", "id_ed25519*", "*.key", "*secret*")
+# Secret-looking names, matched case-insensitively against every path component.
+# They are refused as explicit arguments, dropped from glob expansions, and
+# excluded from recursive grep/rg searches and find listings.
+SECRET_PATTERNS = (".env*", "*key*", "*secret*", "*token*", "*.pem", "credentials*", "id_rsa*", "id_ed25519*")
+FIND_GLOBAL_OPTIONS = {"-maxdepth": 1, "-mindepth": 1, "-depth": 0, "-xdev": 0, "-mount": 0, "-ignore_readdir_race": 0, "-noleaf": 0}
+FIND_ACTIONS = {"-print", "-print0", "-printf", "-ls", "-quit", "-prune"}
+
+
+def is_secret_name(name: str) -> bool:
+    """Whether one path component looks like it holds secrets."""
+    lowered = name.lower()
+    return any(fnmatch.fnmatch(lowered, pattern) for pattern in SECRET_PATTERNS)
+
+
+def _any_secret_part(path: str) -> bool:
+    return any(is_secret_name(part) for part in Path(path).parts if part not in (".", "..", "/"))
+
+
+def _nocase_glob(pattern: str) -> str:
+    """Spell a glob case-insensitively for tools without a case-insensitive exclude (grep)."""
+    return "".join(f"[{c.lower()}{c.upper()}]" if c.isalpha() else c for c in pattern)
 
 
 class CheckRejected(ValueError):
@@ -48,6 +71,7 @@ class CheckRejected(ValueError):
 class Validated:
     repo: Path
     pipeline: list[list[str]]
+    command: str = ""
 
 
 def resolve_repo(repo: str, allowed_repos: list[str]) -> Path:
@@ -108,8 +132,7 @@ def _check_path_arg(repo: Path, value: str) -> None:
     if looks_like_path or (repo / path_part).exists():
         if not _inside(repo, path_part):
             raise CheckRejected(f"path {path_part!r} is outside the repository")
-        name = Path(path_part).name
-        if any(fnmatch.fnmatch(name, pattern) for pattern in SECRET_PATTERNS):
+        if _any_secret_part(os.path.relpath((repo / os.path.expanduser(path_part)).resolve(), repo)) or _any_secret_part(path_part):
             raise CheckRejected(f"path {path_part!r} looks like a secrets file")
 
 
@@ -119,7 +142,7 @@ def _expand(repo: Path, raw: str) -> list[str]:
         return [value]
     if value.startswith(("/", "~")):
         raise CheckRejected(f"glob {value!r} must be relative to the repository")
-    matches = sorted(glob.glob(value, root_dir=repo))
+    matches = sorted(m for m in glob.glob(value, root_dir=repo) if not _any_secret_part(m))
     return matches or [value]
 
 
@@ -138,6 +161,65 @@ def _check_segment(repo: Path, argv: list[str]) -> None:
             raise CheckRejected(f"{program} flag {flag!r} is not allowed")
     for arg in argv[1:]:
         _check_path_arg(repo, arg)
+    if program == "git" and argv[1] == "show":
+        for arg in argv[2:]:
+            if ":" in arg and not arg.startswith("-") and _any_secret_part(arg.split(":", 1)[1]):
+                raise CheckRejected(f"git show {arg!r} names a secret-looking file")
+
+
+def _harden(argv: list[str]) -> list[str]:
+    """Add the secret exclusions to a validated grep, rg or find invocation."""
+    program = argv[0]
+    if program == "grep":
+        excludes = []
+        for pattern in SECRET_PATTERNS:
+            excludes += [f"--exclude={_nocase_glob(pattern)}", f"--exclude-dir={_nocase_glob(pattern)}"]
+        return _append_options(argv, excludes)
+    if program == "rg":
+        excludes = []
+        for pattern in SECRET_PATTERNS:
+            excludes += ["--iglob", f"!{pattern}"]
+        return _append_options(argv, excludes)
+    if program == "find":
+        return _harden_find(argv)
+    return argv
+
+
+def _append_options(argv: list[str], options: list[str]) -> list[str]:
+    """Put `options` last (before any `--`): grep and rg let the last matching include/exclude win."""
+    if "--" in argv:
+        cut = argv.index("--")
+        return [*argv[:cut], *options, *argv[cut:]]
+    return [*argv, *options]
+
+
+def _harden_find(argv: list[str]) -> list[str]:
+    """Rewrite `find PATHS [EXPR]` so secret-looking entries are pruned and never listed."""
+    rest = argv[1:]
+    leading = []
+    while rest and rest[0] in ("-H", "-L", "-P"):
+        leading.append(rest.pop(0))
+    paths = []
+    while rest and not rest[0].startswith("-") and rest[0] not in ("(", "!", ")"):
+        paths.append(rest.pop(0))
+    options, expr = [], []
+    index = 0
+    while index < len(rest):
+        token = rest[index]
+        if token in FIND_ACTIONS:
+            raise CheckRejected(f"find action {token!r} is not allowed; find prints matches by default")
+        if token in FIND_GLOBAL_OPTIONS:
+            width = FIND_GLOBAL_OPTIONS[token]
+            options += rest[index:index + 1 + width]
+            index += 1 + width
+            continue
+        expr.append(token)
+        index += 1
+    secret = []
+    for pattern in SECRET_PATTERNS:
+        secret += (["-o"] if secret else []) + ["-iname", pattern]
+    user = ["(", *expr, ")"] if expr else []
+    return ["find", *leading, *(paths or ["."]), *options, "(", *secret, ")", "-prune", "-o", *user, "-print"]
 
 
 def validate(repo: str, command: str, allowed_repos: list[str]) -> Validated:
@@ -163,13 +245,15 @@ def validate(repo: str, command: str, allowed_repos: list[str]) -> Validated:
         raise CheckRejected("empty pipeline segment")
     for segment in pipeline:
         _check_segment(repo_path, segment)
-    return Validated(repo_path, pipeline)
+    return Validated(repo_path, [_harden(segment) for segment in pipeline], command.strip())
 
 
 def run_check(validated: Validated, cap_chars: int, timeout_s: float) -> str:
     """Run a validated pipeline without a shell and return its capped output."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update({"GIT_PAGER": "cat", "PAGER": "cat", "LC_ALL": "C.UTF-8"})
+    # rg comes from the venv's ripgrep wheel; the desktop app starts the server without the venv on PATH.
+    env["PATH"] = str(Path(sys.prefix) / "bin") + os.pathsep + env.get("PATH", "/usr/bin:/bin")
     procs: list[subprocess.Popen[bytes]] = []
     previous = subprocess.DEVNULL
     for index, argv in enumerate(validated.pipeline):
@@ -199,7 +283,7 @@ def run_check(validated: Validated, cap_chars: int, timeout_s: float) -> str:
             proc.kill()
         proc.wait()
     text = out.decode("utf-8", errors="replace")
-    header = f"$ {' | '.join(shlex.join(a) for a in validated.pipeline)}\n(cwd {validated.repo}, exit {procs[-1].returncode})\n"
+    header = f"$ {validated.command}\n(cwd {validated.repo}, exit {procs[-1].returncode}; secret-looking files excluded)\n"
     if timed_out:
         header += f"TIMED OUT after {timeout_s}s\n"
     if len(text) > cap_chars:

@@ -129,6 +129,8 @@ def check(repo: str, command: str) -> str:
     Allowed programs: git (status, diff, log, show), grep, rg, head, tail, wc, ls, cat, find
     (no -delete/-exec). `|` may join allowed programs; no ;, &&, redirection or subshells.
     No shell: unquoted globs are expanded inside the repo; paths must stay inside it.
+    Secret-looking files (.env*, *key*, *secret*, *token*, *.pem, credentials*) are refused,
+    dropped from globs, and excluded from recursive grep/rg and from find output.
     Output is capped at 8000 chars.
     """
     try:

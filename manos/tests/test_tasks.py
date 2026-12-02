@@ -78,7 +78,7 @@ def test_report_shows_calls_and_diff_since_start(setup):
     assert "tracked.txt" in report and "new.txt" in report
     assert "dirty.txt" not in report.split("## git diff --stat")[1]  # pre-existing change is in the baseline
     meta = json.loads((manager.runs / task_id / "meta.json").read_text())
-    assert meta["status"] == "done" and meta["report_chars"] == len(report)
+    assert meta["status"] == "done" and meta["report_chars"] == len(report) and meta["tool_calls"] == 2
     for name in ("prompt.txt", "transcript.jsonl", "report.txt", "meta.json"):
         assert (manager.runs / task_id / name).exists()
 
@@ -100,3 +100,43 @@ def test_refuses_repo_outside_list(setup, tmp_path):
     manager, _ = setup
     with pytest.raises(TaskError, match="not in allowed_repos"):
         manager.start(str(tmp_path), "x")
+
+
+def _expire(manager, task_id):
+    """Move the stored deadline into the past, as if the task had run past it."""
+    meta_path = manager.runs / task_id / "meta.json"
+    meta = json.loads(meta_path.read_text())
+    assert meta["deadline_ts"] == pytest.approx(meta["start_ts"] + 5 * 60)
+    meta["deadline_ts"] = time.time() - 1
+    meta_path.write_text(json.dumps(meta))
+    return meta["pid"]
+
+
+def _gone(pid):
+    return subprocess.run(["kill", "-0", str(pid)], capture_output=True).returncode != 0
+
+
+def test_new_server_instance_enforces_deadline_on_startup(setup):
+    manager, repo = setup
+    task_id = manager.start(str(repo), "sleep please")["task_id"]
+    time.sleep(0.5)
+    pid = _expire(manager, task_id)
+    other = TaskManager(manager.config, manager.manos_dir)  # a restarted server
+    meta = json.loads((other.runs / task_id / "meta.json").read_text())
+    assert meta["status"] == "failed" and "deadline" in meta["note"]
+    assert _gone(pid)
+    time.sleep(0.3)  # the original watcher wakes and must keep the deadline verdict
+    assert json.loads((manager.runs / task_id / "meta.json").read_text())["status"] == "failed"
+    assert other.running_task() is None
+
+
+def test_task_status_enforces_deadline(setup):
+    manager, repo = setup
+    task_id = manager.start(str(repo), "sleep please")["task_id"]
+    other = TaskManager(manager.config, manager.manos_dir)
+    assert other.status(task_id)["status"] == "running"
+    pid = _expire(manager, task_id)
+    status = other.status(task_id)
+    assert status["status"] == "failed" and "deadline" in status["note"]
+    assert _gone(pid)
+    assert "deadline" in other.report(task_id)

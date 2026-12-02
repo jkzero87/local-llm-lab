@@ -4,15 +4,25 @@ MCP server (stdio) that lets Claude in the Claude desktop app hand one task at a
 
 Tools: `stack_status`, `task_start(repo, prompt)`, `task_status(task_id)`, `task_report(task_id)`, `task_stop(task_id)`, `check(repo, command)`.
 
-- dsh runs as `dsh --profile headless --patch dsh-basalt.overlay.yml --json --approval-policy never -` from the `~/deepseek-harness` source checkout, with `DSH_HOME=~/.local/share/deepseek-harness` (the desktop app's home: its `.env` supplies `LLAMACPP_LOCAL_API_KEY`, and each task's Session lands in its `sessions/`). The command lives in `config.toml`.
-- The shipped headless profile uses the `workspace-write` sandbox rooted at the task repo. It does not load the desktop profile's local plugins (auto-continue, output-cap, recall, ...).
-- Each task writes `runs/<task_id>/` (prompt.txt, transcript.jsonl, stderr.txt, report.txt, meta.json). The diff in a report is taken against the working tree as it was when the task started (`git stash create` snapshot), plus new untracked files.
-- `check` runs without a shell; see `checker.py` for the allowlist.
+## How dsh runs
 
-Setup and tests:
+- Command (in `config.toml`): `dsh --profile headless --patch dsh-basalt.overlay.yml --json --permission-mode workspace-write --approval-policy never -`, with the prompt on stdin and the task repo as cwd.
+- dsh runs from `~/deepseek-harness-worktrees/manos-runtime`, a detached worktree at `42e00a3b652825931abdfc534dffc709f8194ed5`, the commit the installed desktop app (0.2.2-rc.5 port) was built from, so `~/deepseek-harness` can change branches freely. After moving it, run `pnpm install && pnpm run build:artifacts` there.
+- `DSH_HOME=~/.local/share/deepseek-harness`, the desktop app's home. Its `.env` supplies `LLAMACPP_LOCAL_API_KEY`, and each task's Session lands in its `sessions/`.
+- `profiles/headless/package.json` lists the desktop profile's plugin packages and bundles, with `@deepseek-ai/dsh-headless` in place of `@deepseek-ai/dsh-web-app`. Install them with `dsh plugin --profile headless install` from the pinned worktree. `dsh-basalt.overlay.yml` copies the desktop's Basalt provider and its non-UI rows.
+- Differences from the desktop: headless selects no agent preset, so tasks run on the base composition and not on `standard-light` (no `ask_user_question` or plan mode; subagent, goal and workflow tools are present). The host `tool-web` row also serves `web_search`. The `sandbox-policy` row is the headless bundle's own, which has no `~/.docker/buildx` grant.
+- `workspace-write` confines bash to the repo, with a private `/tmp`. dsh's file tools (`write`, `edit`) may still write the host `/tmp` and `os.tmpdir()` by design (`packages/sandbox/sandbox/src/roots.ts`), as they do in the desktop app.
+
+## Runs and limits
+
+- Each task writes `runs/<task_id>/` (prompt.txt, transcript.jsonl, stderr.txt, report.txt, meta.json). The diff in a report is taken against the working tree as it was when the task started (`git stash create` snapshot), plus new untracked files.
+- `meta.json` stores `deadline_ts` (start + `task_timeout_min`). Every server instance enforces it on startup and on every status or report call: it kills the process group and marks the task failed.
+- `check` runs without a shell; see `checker.py` for the allowlist and the secret-file exclusions. `rg` comes from the venv's `ripgrep` wheel.
+
+## Setup and tests
 
 ```sh
-python3 -m venv .venv && .venv/bin/pip install mcp pytest
+python3 -m venv .venv && .venv/bin/pip install mcp pytest ripgrep
 .venv/bin/python -m pytest tests -q
 .venv/bin/python client.py          # live end-to-end run against Basalt
 ```

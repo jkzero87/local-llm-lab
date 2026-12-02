@@ -144,6 +144,8 @@ class TaskManager:
         self.runs.mkdir(exist_ok=True)
         self.procs: dict[str, subprocess.Popen] = {}
         self.lock = threading.RLock()
+        # Enforce deadlines and settle tasks a previous server instance left running.
+        self.running_task()
 
     # ----- metadata -------------------------------------------------------
     def _dir(self, task_id: str) -> Path:
@@ -163,10 +165,27 @@ class TaskManager:
         tmp.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n")
         tmp.replace(path)
 
+    def _deadline(self, meta: dict) -> float:
+        fallback = meta["start_ts"] + float(self.config["task_timeout_min"]) * 60
+        return float(meta.get("deadline_ts") or fallback)
+
     def _refresh(self, task_id: str) -> dict:
-        """Settle a task whose process ended without this server watching it."""
+        """Enforce the stored deadline and settle a task whose process ended unwatched.
+
+        Any server instance calls this on startup and on every status/report,
+        so a task outlives neither its deadline nor the server that started it.
+        """
         with self.lock:
             meta = self._read_meta(task_id)
+            if meta["status"] in ("running", "stopping") and time.time() > self._deadline(meta):
+                if _pid_alive(meta.get("pid")):
+                    self._kill_group(meta["pid"])
+                meta["status"] = "failed"
+                meta["end"] = _now_iso()
+                meta["end_ts"] = time.time()
+                meta["note"] = f"deadline {meta.get('deadline') or 'start + task_timeout_min'} passed; manos killed the process group"
+                self._finish(task_id, meta)
+                return self._read_meta(task_id)
             if meta["status"] == "running" and task_id not in self.procs and not _pid_alive(meta.get("pid")):
                 info = parse_transcript(self.runs / task_id / "transcript.jsonl")
                 reason = (info["final_reason"] or {}).get("kind")
@@ -227,6 +246,8 @@ class TaskManager:
                 "end": None,
                 "end_ts": None,
                 "status": "running",
+                "deadline_ts": None,
+                "deadline": None,
                 "pid": proc.pid,
                 "exit_code": None,
                 "tool_calls": 0,
@@ -238,31 +259,33 @@ class TaskManager:
                 "baseline_untracked": _untracked(repo_path),
                 "command": argv,
             }
+            deadline_ts = meta["start_ts"] + float(self.config["task_timeout_min"]) * 60
+            meta["deadline_ts"] = deadline_ts
+            meta["deadline"] = dt.datetime.fromtimestamp(deadline_ts).astimezone().isoformat(timespec="seconds")
             self._write_meta(task_id, meta)
             self.procs[task_id] = proc
             threading.Thread(target=self._watch, args=(task_id, proc), daemon=True).start()
         return {"task_id": task_id, "repo": str(repo_path), "status": "running", "pid": proc.pid}
 
     def _watch(self, task_id: str, proc: subprocess.Popen) -> None:
-        timeout_s = float(self.config["task_timeout_min"]) * 60
-        timed_out = False
         try:
-            proc.wait(timeout=timeout_s)
+            proc.wait(timeout=max(self._deadline(self._read_meta(task_id)) - time.time(), 0))
         except subprocess.TimeoutExpired:
-            timed_out = True
-            self._kill_group(proc.pid)
+            self._refresh(task_id)
             proc.wait()
         with self.lock:
             meta = self._read_meta(task_id)
             info = parse_transcript(self.runs / task_id / "transcript.jsonl")
             meta["exit_code"] = proc.returncode
+            if meta["status"] not in ("running", "stopping"):
+                # The deadline already settled it.
+                self.procs.pop(task_id, None)
+                self._write_meta(task_id, meta)
+                return
             meta["end"] = _now_iso()
             meta["end_ts"] = time.time()
             if meta["status"] == "stopping":
                 meta["status"] = "stopped"
-            elif timed_out:
-                meta["status"] = "failed"
-                meta["note"] = f"killed after task_timeout_min={self.config['task_timeout_min']}"
             elif proc.returncode == 0 and (info["final_reason"] or {}).get("kind") == "completed":
                 meta["status"] = "done"
             else:
@@ -271,6 +294,9 @@ class TaskManager:
             self._finish(task_id, meta)
 
     def _finish(self, task_id: str, meta: dict) -> None:
+        info = parse_transcript(self.runs / task_id / "transcript.jsonl")
+        meta["tool_calls"] = len(info["calls"])
+        meta["session_id"] = info["session_id"]
         self._write_meta(task_id, meta)
         report = self.report(task_id)
         meta = self._read_meta(task_id)
