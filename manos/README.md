@@ -14,6 +14,12 @@ Tools: `stack_status`, `task_start(repo, prompt)`, `task_status(task_id)`, `task
 - Every task runs under `bwrap --dev-bind / / --tmpfs /tmp` (`[dsh] wrapper` in `config.toml`) with `TMPDIR=/tmp`. dsh's file tools may write `/tmp` under `workspace-write` (`packages/sandbox/sandbox/src/roots.ts`), so the wrapper gives the whole task a private tmpfs there and nothing reaches the host `/tmp`. Repos under `/tmp` are refused while the wrapper is on.
 - Ubuntu's AppArmor `bwrap-userns-restrict` forbids a second bwrap inside the wrapper, so dsh's sandbox falls back to Landlock: bash then writes only inside the repo and the private `/tmp`. The pinned worktree had no `landlock-run` prebuilt, so it was compiled from `native/system/packages/entry/src/main.c` with `gcc -std=c11 -Os -Wall -Wextra -Werror -s` into `native/system/packages/linux-x64/bin/landlock-run` (git-ignored). Without it, every bash call fails closed with `SANDBOX_UNAVAILABLE`; rebuild it whenever the worktree moves.
 
+## Config and read-only repos
+
+- `config.toml` is re-read on every tool call, so edits (for example to `allowed_repos`) apply without restarting the Claude app. If the file stops parsing, the tools keep the last good config and add a `config_warning`.
+- `read_only_repos` (now `~/deepseek-harness`, Juan's working checkout): `task_start` replaces the `--permission-mode` value with `[dsh] read_only_permission_mode` (`read-only`, the base bundle's preset with `sandbox: read-only`, `packages/bundle/base/cordis.patch.yml:269-270` in the pinned runtime). `check` accepts these repos too.
+- manos writes nothing into a read-only repo: no `git stash create` snapshot, and every git call runs with `GIT_OPTIONAL_LOCKS=0` (no index refresh). The report compares `git diff HEAD` at the end with the copy saved at start (`runs/<task_id>/baseline.diff`), plus new untracked files; for a read-only task it should always say `(no changes)`.
+
 ## Runs and limits
 
 - Each task writes `runs/<task_id>/` (prompt.txt, transcript.jsonl, stderr.txt, report.txt, meta.json). The diff in a report is taken against the working tree as it was when the task started (`git stash create` snapshot), plus new untracked files.
@@ -26,4 +32,5 @@ Tools: `stack_status`, `task_start(repo, prompt)`, `task_status(task_id)`, `task
 python3 -m venv .venv && .venv/bin/pip install mcp pytest ripgrep
 .venv/bin/python -m pytest tests -q
 .venv/bin/python client.py          # live end-to-end run against Basalt
+.venv/bin/python client.py --read-only-demo   # live read-only task in ~/deepseek-harness
 ```

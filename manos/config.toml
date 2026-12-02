@@ -5,6 +5,12 @@ allowed_repos = [
   "/home/jkzero/jira-rag",
   "/home/jkzero/es-reasoning-finetune",
 ]
+# Tasks here run with dsh's read-only permission preset ([dsh] read_only_permission_mode);
+# check accepts them too. manos never writes to them (no stash snapshot, no index refresh).
+# This file is re-read on every tool call: edits apply without restarting the Claude app.
+read_only_repos = [
+  "~/deepseek-harness",
+]
 basalt_url = "http://127.0.0.1:8093"
 # Read only to build the Authorization header; never printed.
 api_key_file = "~/.config/llama/api_key"
@@ -34,6 +40,11 @@ command = [
   "--approval-policy", "never",
   "-",
 ]
+
+# Replaces the --permission-mode value for read_only_repos. "read-only" is a preset of the pinned
+# runtime's base bundle (packages/bundle/base/cordis.patch.yml:269-270, sandbox: read-only), selected
+# by the headless --permission-mode <preset> flag (packages/bundle/headless/src/startup.ts:60).
+read_only_permission_mode = "read-only"
 
 [dsh.env]
 # os.tmpdir() must be the private /tmp, not a host temp dir inherited from the launcher.

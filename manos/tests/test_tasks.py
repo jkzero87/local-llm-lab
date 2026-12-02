@@ -183,3 +183,64 @@ def test_refuses_repo_under_tmp_with_wrapper(setup):
     manager.config["allowed_repos"].append("/tmp")
     with pytest.raises(TaskError, match="private tmpfs"):
         manager.start("/tmp", "x")
+
+
+ARGV_DSH = r'''
+import json, sys, pathlib
+sys.stdin.read()
+pathlib.Path("argv.json").write_text(json.dumps(sys.argv[1:]))
+print(json.dumps({"type": "final", "reason": {"kind": "completed"}, "text": "ok"}), flush=True)
+'''
+
+
+def _git_dir_state(repo):
+    """Every file under .git with its mtime and size: any write by manos changes this."""
+    git_dir = repo / ".git"
+    return {str(p): (p.stat().st_mtime_ns, p.stat().st_size) for p in git_dir.rglob("*") if p.is_file()}
+
+
+def test_read_only_repo_uses_read_only_preset_and_writes_nothing(setup, tmp_path):
+    manager, repo = setup
+    fake = tmp_path / "argv_dsh.py"
+    fake.write_text(ARGV_DSH)
+    record = tmp_path / "rw"
+    record.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=record, check=True)
+    manager.config["allowed_repos"] = [str(record)]
+    manager.config["read_only_repos"] = [str(repo)]
+    # The fake records its argv in another repo, so the read-only one stays untouched.
+    manager.config["dsh"]["command"] = [sys.executable, "-c",
+        f"import os, runpy, sys; os.chdir({str(record)!r}); sys.argv = [{str(fake)!r}, *sys.argv[1:]]; runpy.run_path({str(fake)!r})",
+        "--permission-mode", "workspace-write", "-"]
+    before = _git_dir_state(repo)
+    started = manager.start(repo.name, "look around")
+    assert started["read_only"] is True
+    assert wait(manager, started["task_id"])["status"] == "done"
+    argv = json.loads((record / "argv.json").read_text())
+    assert argv[argv.index("--permission-mode") + 1] == "read-only"
+    report = manager.report(started["task_id"])
+    assert "(read-only)" in report
+    stat = report.split("## git diff --stat\n")[1].split("\n\n")[0]
+    diff = report.split("## git diff\n")[1]
+    assert stat == "(no changes)" and diff.startswith("(no changes)")  # dirty.txt was dirty before; not a change
+    assert _git_dir_state(repo) == before  # no stash objects, no index refresh
+
+
+def test_read_only_report_shows_writes_that_happen(setup, tmp_path):
+    manager, repo = setup
+    manager.config["read_only_repos"] = [str(repo)]
+    manager.config["allowed_repos"] = []
+    manager.config["dsh"]["command"] = [sys.executable, str(tmp_path / "fake_dsh.py"), "--permission-mode", "workspace-write"]
+    task_id = manager.start(str(repo), "edit things")["task_id"]
+    assert wait(manager, task_id)["status"] == "done"
+    report = manager.report(task_id)
+    stat = report.split("## git diff --stat\n")[1].split("\n\n")[0]
+    assert "  tracked.txt" in stat and "  new.txt" in stat
+    assert "dirty.txt" not in stat  # already dirty at start, unchanged by the task
+
+
+def test_read_only_needs_a_permission_mode_to_override(setup):
+    manager, repo = setup
+    manager.config["read_only_repos"] = [str(repo)]
+    with pytest.raises(TaskError, match="no --permission-mode"):
+        manager.start(str(repo), "x")

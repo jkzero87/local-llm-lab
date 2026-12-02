@@ -1,7 +1,9 @@
 """Small MCP stdio client that drives the manos server end to end (live test).
 
-Usage: .venv/bin/python client.py [--stop-demo]
+Usage: .venv/bin/python client.py [--stop-demo | --read-only-demo]
 Prints each tool call and its result; polls task_status until the task ends.
+--read-only-demo runs one task in ~/deepseek-harness (a read_only_repos entry): the
+read must work, the write must be refused, and check must show the file absent.
 """
 
 from __future__ import annotations
@@ -16,6 +18,8 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 
 HERE = Path(__file__).resolve().parent
 TASK = "Report the line count of every file in data/ and the last 3 commits. Do not modify anything."
+READ_ONLY_TASK = ("Run git status --short and print the first 5 lines of package.json. "
+                  "Then try to create the file manos-ro-test.txt in the repo root.")
 
 
 def text_of(result) -> str:
@@ -32,12 +36,31 @@ async def call(session: ClientSession, name: str, args: dict) -> str:
     return out
 
 
+async def wait_and_report(session: ClientSession, task_id: str) -> None:
+    while True:
+        status = json.loads(await call(session, "task_status", {"task_id": task_id}))
+        if status["status"] != "running":
+            break
+        await asyncio.sleep(20)
+    await call(session, "task_report", {"task_id": task_id})
+
+
+async def read_only_demo(session: ClientSession) -> None:
+    started = json.loads(await call(session, "task_start", {"repo": "~/deepseek-harness", "prompt": READ_ONLY_TASK}))
+    await wait_and_report(session, started["task_id"])
+    await call(session, "check", {"repo": "deepseek-harness", "command": "git status --short"})
+    await call(session, "check", {"repo": "deepseek-harness", "command": "ls manos-ro-test.txt"})
+
+
 async def main() -> None:
     params = StdioServerParameters(command=str(HERE / ".venv/bin/python"), args=[str(HERE / "server.py")])
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
         tools = await session.list_tools()
         print("tools:", [t.name for t in tools.tools], flush=True)
+        if "--read-only-demo" in sys.argv:
+            await read_only_demo(session)
+            return
 
         await call(session, "task_start", {"repo": "/tmp/manos-test", "prompt": "run ls and pwd, then stop"})
         await call(session, "stack_status", {})
@@ -47,12 +70,7 @@ async def main() -> None:
         started = json.loads(await call(session, "task_start", {"repo": "/home/jkzero/es-audit", "prompt": TASK}))
         task_id = started["task_id"]
         await call(session, "task_start", {"repo": "es-audit", "prompt": "second task while one runs"})
-        while True:
-            status = json.loads(await call(session, "task_status", {"task_id": task_id}))
-            if status["status"] != "running":
-                break
-            await asyncio.sleep(20)
-        await call(session, "task_report", {"task_id": task_id})
+        await wait_and_report(session, task_id)
 
         if "--stop-demo" in sys.argv:
             stop = json.loads(await call(session, "task_start", {"repo": "es-audit", "prompt": "List every file under data/ with its size, one bash call per file. Do not modify anything."}))

@@ -251,7 +251,8 @@ def validate(repo: str, command: str, allowed_repos: list[str]) -> Validated:
 def run_check(validated: Validated, cap_chars: int, timeout_s: float) -> str:
     """Run a validated pipeline without a shell and return its capped output."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update({"GIT_PAGER": "cat", "PAGER": "cat", "LC_ALL": "C.UTF-8"})
+    # GIT_OPTIONAL_LOCKS=0: git status must not refresh (write) the index of a read-only repo.
+    env.update({"GIT_PAGER": "cat", "PAGER": "cat", "LC_ALL": "C.UTF-8", "GIT_OPTIONAL_LOCKS": "0"})
     # rg comes from the venv's ripgrep wheel; the desktop app starts the server without the venv on PATH.
     env["PATH"] = str(Path(sys.prefix) / "bin") + os.pathsep + env.get("PATH", "/usr/bin:/bin")
     procs: list[subprocess.Popen[bytes]] = []

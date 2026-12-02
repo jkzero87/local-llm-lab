@@ -5,11 +5,18 @@ transcript.jsonl (the `dsh --json` event stream), stderr.txt, report.txt and
 meta.json. The dsh process runs in its own process group so `stop` can kill the
 whole tree, and it survives a restart of the MCP server; a later server reads
 the state back from meta.json and the transcript.
+
+A repo in `read_only_repos` runs with dsh's read-only permission preset, and
+manos itself writes nothing there: no `git stash create` snapshot (that would
+add objects to its .git) and no index refresh (GIT_OPTIONAL_LOCKS=0). Its
+report compares `git diff HEAD` and the untracked files at the end with the
+copies saved at the start (runs/<task_id>/baseline.diff).
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import difflib
 import json
 import os
 import re
@@ -52,6 +59,8 @@ def _pid_alive(pid: int | None) -> bool:
 def _git(repo: Path, *args: str) -> tuple[int, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env["GIT_PAGER"] = "cat"
+    # No opportunistic index refresh: manos must not write into a read-only repo's .git.
+    env["GIT_OPTIONAL_LOCKS"] = "0"
     proc = subprocess.run(["git", "--no-pager", *args], cwd=repo, capture_output=True, text=True, env=env, errors="replace")
     return proc.returncode, proc.stdout + (proc.stderr if proc.returncode else "")
 
@@ -59,6 +68,16 @@ def _git(repo: Path, *args: str) -> tuple[int, str]:
 def _untracked(repo: Path) -> list[str]:
     code, out = _git(repo, "ls-files", "--others", "--exclude-standard")
     return out.splitlines() if code == 0 else []
+
+
+def _per_file(diff: str) -> dict[str, str]:
+    """Split `git diff` output into {path: that file's section}."""
+    sections: dict[str, str] = {}
+    for chunk in re.split(r"^(?=diff --git )", diff, flags=re.M):
+        match = re.match(r"diff --git a/(.*?) b/", chunk)
+        if match:
+            sections[match.group(1)] = chunk
+    return sections
 
 
 def parse_transcript(path: Path) -> dict:
@@ -207,11 +226,25 @@ class TaskManager:
         return None
 
     # ----- lifecycle ------------------------------------------------------
+    def _read_only_paths(self) -> set[Path]:
+        return {Path(os.path.expanduser(r)).resolve() for r in self.config.get("read_only_repos", [])}
+
+    def _command(self, read_only: bool) -> list[str]:
+        """The dsh argv; for a read-only repo, `--permission-mode` is switched to the read-only preset."""
+        dsh = self.config["dsh"]
+        command = [a.replace("{manos_dir}", str(self.manos_dir)) for a in dsh["command"]]
+        if read_only:
+            if "--permission-mode" not in command[:-1]:
+                raise TaskError("read-only repo, but the dsh command has no --permission-mode to override")
+            command[command.index("--permission-mode") + 1] = dsh.get("read_only_permission_mode", "read-only")
+        return [*dsh.get("wrapper", []), *command]
+
     def start(self, repo: str, prompt: str) -> dict:
         try:
-            repo_path = resolve_repo(repo, self.config["allowed_repos"])
+            repo_path = resolve_repo(repo, [*self.config["allowed_repos"], *self.config.get("read_only_repos", [])])
         except CheckRejected as error:
             raise TaskError(str(error)) from error
+        read_only = repo_path in self._read_only_paths()
         if not prompt or not prompt.strip():
             raise TaskError("prompt is empty")
         wrapper = self.config["dsh"].get("wrapper", [])
@@ -228,13 +261,17 @@ class TaskManager:
 
             code, head = _git(repo_path, "rev-parse", "HEAD")
             head = head.strip() if code == 0 else None
-            code, snapshot = _git(repo_path, "stash", "create")
-            snapshot = snapshot.strip() if code == 0 and snapshot.strip() else head
+            if read_only:
+                snapshot = None
+                (run_dir / "baseline.diff").write_text(_git(repo_path, "diff", "--binary", head)[1] if head else "")
+            else:
+                code, snapshot = _git(repo_path, "stash", "create")
+                snapshot = snapshot.strip() if code == 0 and snapshot.strip() else head
             _, dirty = _git(repo_path, "status", "--porcelain")
 
             dsh = self.config["dsh"]
-            command = [a.replace("{manos_dir}", str(self.manos_dir)) for a in dsh["command"]]
-            argv = [*dsh.get("wrapper", []), *command]
+            argv = self._command(read_only)
+            command = argv[len(dsh.get("wrapper", [])):]
             env = dict(os.environ)
             env.update(dsh.get("env", {}))
             env["PATH"] = str(Path(command[0]).parent) + os.pathsep + env.get("PATH", "/usr/bin:/bin")
@@ -245,6 +282,7 @@ class TaskManager:
             meta = {
                 "task_id": task_id,
                 "repo": str(repo_path),
+                "read_only": read_only,
                 "start": _now_iso(),
                 "start_ts": time.time(),
                 "end": None,
@@ -269,7 +307,7 @@ class TaskManager:
             self._write_meta(task_id, meta)
             self.procs[task_id] = proc
             threading.Thread(target=self._watch, args=(task_id, proc), daemon=True).start()
-        return {"task_id": task_id, "repo": str(repo_path), "status": "running", "pid": proc.pid}
+        return {"task_id": task_id, "repo": str(repo_path), "read_only": read_only, "status": "running", "pid": proc.pid}
 
     def _watch(self, task_id: str, proc: subprocess.Popen) -> None:
         try:
@@ -353,6 +391,7 @@ class TaskManager:
         result = {
             "task_id": task_id,
             "repo": meta["repo"],
+            "read_only": bool(meta.get("read_only")),
             "status": "running" if meta["status"] == "stopping" else meta["status"],
             "elapsed_s": round(end - meta["start_ts"], 1),
             "tool_calls": len(info["calls"]),
@@ -367,6 +406,32 @@ class TaskManager:
             result["exit_code"] = meta.get("exit_code")
         return result
 
+    @staticmethod
+    def _read_only_diff(run_dir: Path, repo: Path, meta: dict) -> tuple[str, str]:
+        """Changes since start in a read-only repo, found without writing to it.
+
+        The tracked part is a diff between the `git diff HEAD` saved at start and the
+        current one; new untracked files are added by the caller. Both should be empty.
+        """
+        head = meta.get("baseline_head")
+        if not head:
+            return "(no baseline commit; repository has no HEAD)", ""
+        notes = []
+        code, now_head = _git(repo, "rev-parse", "HEAD")
+        if code == 0 and now_head.strip() != head:
+            notes.append(f"HEAD moved during the task: {head[:12]} -> {now_head.strip()[:12]}")
+        before = (run_dir / "baseline.diff").read_text(errors="replace")
+        after = _git(repo, "diff", "--binary", head)[1]
+        if before == after:
+            return "\n".join(notes), ""
+        old, new = _per_file(before), _per_file(after)
+        changed = sorted(name for name in old.keys() | new.keys() if old.get(name) != new.get(name))
+        diff = "".join(difflib.unified_diff(before.splitlines(True), after.splitlines(True),
+                                            "git diff HEAD at task start", "git diff HEAD now"))
+        notes.append("tracked files changed during the task (diff of `git diff HEAD` at start vs now):")
+        notes += [f"  {name}" for name in changed]
+        return "\n".join(notes), diff
+
     def report(self, task_id: str) -> str:
         meta = self._refresh(task_id)
         run_dir = self.runs / task_id
@@ -377,7 +442,7 @@ class TaskManager:
 
         header = (
             f"# manos task {task_id}\n"
-            f"repo: {repo}\nstatus: {meta['status']}  exit_code: {meta.get('exit_code')}  "
+            f"repo: {repo}{'  (read-only)' if meta.get('read_only') else ''}\nstatus: {meta['status']}  exit_code: {meta.get('exit_code')}  "
             f"elapsed_s: {round(end - meta['start_ts'], 1)}\n"
             f"session: {info['session_id']}  final_reason: {json.dumps(info['final_reason'])}\n"
         )
@@ -396,7 +461,9 @@ class TaskManager:
         tools = "\n".join(call_line(i, c) for i, c in enumerate(info["calls"], 1)) or "(none)"
 
         base = meta.get("baseline_snapshot") or meta.get("baseline_head")
-        if base:
+        if meta.get("read_only"):
+            stat, diff = self._read_only_diff(run_dir, repo, meta)
+        elif base:
             _, stat = _git(repo, "diff", "--stat", base)
             _, diff = _git(repo, "diff", base)
         else:
@@ -409,7 +476,7 @@ class TaskManager:
                 diff += file_diff
         stat = stat.strip() or "(no changes)"
         diff = diff.strip() or "(no changes)"
-        if meta.get("baseline_dirty"):
+        if meta.get("baseline_dirty") and not meta.get("read_only"):
             stat = (f"baseline: diff is against the working tree as it was at task start; "
                     f"{len(meta['baseline_dirty'])} paths were already dirty then.\n") + stat
 
