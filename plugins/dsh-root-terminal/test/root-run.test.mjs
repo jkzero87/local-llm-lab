@@ -9,14 +9,15 @@ import { fileURLToPath } from 'node:url'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'root-run.sh')
 
-function setup(command, reason = 'test reason') {
+function setup(command, reason = 'test reason', { failV = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'rootrun-'))
   const job = join(dir, 'job')
   spawnSync('mkdir', [job])
   writeFileSync(join(job, 'command'), command)
   writeFileSync(join(job, 'reason'), reason)
   const fake = join(dir, 'fake-sudo')
-  writeFileSync(fake, '#!/bin/sh\necho "$@" >> "$(dirname "$0")/sudo-calls"\n[ "$1" = "-k" ] && exit 0\nexec "$@"\n')
+  writeFileSync(fake, '#!/bin/sh\necho "$@" >> "$(dirname "$0")/sudo-calls"\n[ "$1" = "-k" ] && exit 0\n'
+    + `[ "$1" = "-v" ] && exit ${failV ? 1 : 0}\nexec "$@"\n`)
   chmodSync(fake, 0o755)
   const r = spawnSync('bash', [SCRIPT, job], {
     input: '\n', encoding: 'utf8', env: { ...process.env, ROOT_RUN_SUDO: fake },
@@ -51,10 +52,28 @@ test('shows reason and exact command before running, and asks sudo -k first', ()
   assert.ok(r.stdout.indexOf('close this window') < r.stdout.indexOf('finished with exit code'))
   const calls = readFileSync(join(dir, 'sudo-calls'), 'utf8').trim().split('\n')
   assert.equal(calls[0], '-k')
-  assert.match(calls[1], /^bash .*\/job\/command$/)
+  assert.equal(calls[1], '-v')
+  assert.match(calls[2], /^bash .*\/job\/command$/)
 })
 
 test('writes its pid at start', () => {
   const { job } = setup('true\n')
   assert.match(readFileSync(join(job, 'pid'), 'utf8').trim(), /^\d+$/)
+})
+
+test('writes approved after sudo -v accepts the password', () => {
+  const { job } = setup('true\n')
+  assert.ok(existsSync(join(job, 'approved')))
+  assert.ok(!existsSync(join(job, 'auth_failed')))
+})
+
+test('auth failure: auth_failed written, command not run, no exit_code', () => {
+  const { dir, job, r } = setup('echo should-not-run\n', 'x', { failV: true })
+  assert.ok(existsSync(join(job, 'auth_failed')))
+  assert.ok(!existsSync(join(job, 'approved')))
+  assert.ok(!existsSync(join(job, 'exit_code')))
+  assert.ok(!existsSync(join(job, 'output.log')))
+  assert.ok(!r.stdout.includes('should-not-run\n=='))
+  const calls = readFileSync(join(dir, 'sudo-calls'), 'utf8').trim().split('\n')
+  assert.deepEqual(calls, ['-k', '-v'])
 })

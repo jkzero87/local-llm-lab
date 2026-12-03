@@ -10,16 +10,16 @@ import { runAsRoot, buildArgv, makeJob, tail } from '../lib/run.js'
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'root-run.sh')
 const BASH_ARGV = ['bash', '{script}', '{job}']
 
-function fakeEnv() {
+function fakeEnv({ failV = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'runjs-'))
   const fake = join(dir, 'fake-sudo')
-  writeFileSync(fake, '#!/bin/sh\n[ "$1" = "-k" ] && exit 0\nexec "$@"\n')
+  writeFileSync(fake, '#!/bin/sh\n[ "$1" = "-k" ] && exit 0\n' + `[ "$1" = "-v" ] && exit ${failV ? 1 : 0}\nexec "$@"\n`)
   chmodSync(fake, 0o755)
   return { dir, env: { ...process.env, ROOT_RUN_SUDO: fake } }
 }
 
-function run(command, opts = {}) {
-  const { dir, env } = fakeEnv()
+function run(command, { failV = false, ...opts } = {}) {
+  const { dir, env } = fakeEnv({ failV })
   return runAsRoot({ command, reason: 'test', script: SCRIPT, baseDir: dir, argvTemplate: BASH_ARGV,
     env, pollMs: 50, ...opts })
 }
@@ -91,4 +91,21 @@ test('aborted: signal aborts the wait', async () => {
 test('a terminal that cannot be spawned ends as not_opened, not a crash', async () => {
   const r = await run('echo never', { argvTemplate: ['/nonexistent/terminal'], openTimeoutMs: 300 })
   assert.equal(r.status, 'not_opened')
+})
+
+test('interrupted: window closed after the password was accepted', async () => {
+  const r = await run('echo never', { argvTemplate: ['bash', '-c', 'echo $$ > {job}/pid; : > {job}/approved'] })
+  assert.equal(r.status, 'interrupted')
+})
+
+test('auth_failed: reported as soon as the file appears, even with the window still open', async () => {
+  const t0 = Date.now()
+  const r = await run('echo never', { argvTemplate: ['bash', '-c', 'echo $$ > {job}/pid; : > {job}/auth_failed; sleep 2'] })
+  assert.equal(r.status, 'auth_failed')
+  assert.ok(Date.now() - t0 < 1500)
+})
+
+test('auth_failed end to end with the real window script', async () => {
+  const r = await run('echo never', { failV: true })
+  assert.equal(r.status, 'auth_failed')
 })

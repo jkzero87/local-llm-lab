@@ -67,12 +67,18 @@ export async function runAsRoot({ command, reason, script, baseDir = defaultBase
       return { status: 'done', job, exitCode: Number(exitCodeRaw.trim()), output, truncated }
     }
 
+    if (readFileOrNull(path.join(job, 'auth_failed')) !== null) return { status: 'auth_failed', job }
+
     const pidRaw = readFileOrNull(path.join(job, 'pid'))
     if (pidRaw !== null) {
       const pid = Number(pidRaw.trim())
       if (!Number.isNaN(pid) && !pidAlive(pid)) {
         const again = readFileOrNull(path.join(job, 'exit_code'))
-        if (again === null) return { status: 'rejected', job }
+        if (again === null) {
+          return readFileOrNull(path.join(job, 'approved')) !== null
+            ? { status: 'interrupted', job }
+            : { status: 'rejected', job }
+        }
         continue
       }
     }
