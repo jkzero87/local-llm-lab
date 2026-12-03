@@ -371,3 +371,33 @@ def test_final_returns_final_text_and_empty_commits(setup):
     assert final["status"] == "done"
     assert final["final_text"] == "All done."
     assert final["commits"] == []
+
+
+READONLY_ENV_DSH = r'''
+import json, os, sys
+sys.stdin.read()
+print(json.dumps({"type": "final", "reason": {"kind": "completed"}, "text": os.environ.get("BIBLIOTECA_READONLY", "unset")}), flush=True)
+'''
+
+
+def test_readonly_task_reports_biblioteca_readonly_1(setup, tmp_path):
+    manager, repo = setup
+    fake = tmp_path / "env_dsh.py"
+    fake.write_text(READONLY_ENV_DSH)
+    manager.config["read_only_repos"] = [str(repo)]
+    manager.config["allowed_repos"] = []
+    manager.config["dsh"]["command"] = [sys.executable, str(fake), "--permission-mode", "workspace-write"]
+    task_id = manager.start(str(repo), "look around")["task_id"]
+    assert wait(manager, task_id)["status"] == "done"
+    assert manager.final(task_id)["final_text"] == "1"
+
+
+def test_writable_task_unsets_inherited_biblioteca_readonly(setup, tmp_path, monkeypatch):
+    manager, repo = setup
+    monkeypatch.setenv("BIBLIOTECA_READONLY", "1")
+    fake = tmp_path / "env_dsh.py"
+    fake.write_text(READONLY_ENV_DSH)
+    manager.config["dsh"]["command"] = [sys.executable, str(fake)]
+    task_id = manager.start(str(repo), "edit things")["task_id"]
+    assert wait(manager, task_id)["status"] == "done"
+    assert manager.final(task_id)["final_text"] == "unset"

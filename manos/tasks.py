@@ -254,6 +254,10 @@ class TaskManager:
             command = argv[len(dsh.get("wrapper", [])):]
             env = dict(os.environ)
             env.update(dsh.get("env", {}))
+            if read_only:
+                env["BIBLIOTECA_READONLY"] = "1"
+            else:
+                env.pop("BIBLIOTECA_READONLY", None)
             env["PATH"] = str(Path(command[0]).parent) + os.pathsep + env.get("PATH", "/usr/bin:/bin")
             with (run_dir / "prompt.txt").open("rb") as stdin, \
                     (run_dir / "transcript.jsonl").open("wb") as stdout, \
