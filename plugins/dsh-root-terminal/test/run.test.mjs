@@ -1,0 +1,94 @@
+// Tests for lib/run.js. The "terminal" is plain bash and sudo is fake, so no window and no password.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, writeFileSync, readFileSync, chmodSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { runAsRoot, buildArgv, makeJob, tail } from '../lib/run.js'
+
+const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'root-run.sh')
+const BASH_ARGV = ['bash', '{script}', '{job}']
+
+function fakeEnv() {
+  const dir = mkdtempSync(join(tmpdir(), 'runjs-'))
+  const fake = join(dir, 'fake-sudo')
+  writeFileSync(fake, '#!/bin/sh\n[ "$1" = "-k" ] && exit 0\nexec "$@"\n')
+  chmodSync(fake, 0o755)
+  return { dir, env: { ...process.env, ROOT_RUN_SUDO: fake } }
+}
+
+function run(command, opts = {}) {
+  const { dir, env } = fakeEnv()
+  return runAsRoot({ command, reason: 'test', script: SCRIPT, baseDir: dir, argvTemplate: BASH_ARGV,
+    env, pollMs: 50, ...opts })
+}
+
+test('buildArgv replaces {script} and {job} inside every element', () => {
+  assert.deepEqual(buildArgv(['t', '--', 'bash', '{script}', 'x={job}'], '/s.sh', '/j'),
+    ['t', '--', 'bash', '/s.sh', 'x=/j'])
+})
+
+test('makeJob writes command (newline-terminated) and reason in a private dir', () => {
+  const base = mkdtempSync(join(tmpdir(), 'mk-'))
+  const job = makeJob(base, 'echo "a b" | wc -c', 'why')
+  assert.equal(readFileSync(join(job, 'command'), 'utf8'), 'echo "a b" | wc -c\n')
+  assert.equal(readFileSync(join(job, 'reason'), 'utf8'), 'why')
+  assert.equal(statSync(job).mode & 0o777, 0o700)
+})
+
+test('tail keeps the last n lines and flags truncation', () => {
+  assert.deepEqual(tail('a\nb\nc\n', 2), { output: 'b\nc', truncated: true })
+  assert.deepEqual(tail('a\nb\n', 5), { output: 'a\nb', truncated: false })
+})
+
+test('done: exit code 0 and the output', async () => {
+  const r = await run('echo hello')
+  assert.equal(r.status, 'done')
+  assert.equal(r.exitCode, 0)
+  assert.equal(r.output, 'hello')
+  assert.equal(r.truncated, false)
+})
+
+test('done: non-zero exit code is reported', async () => {
+  const r = await run('echo partial\nexit 3')
+  assert.equal(r.status, 'done')
+  assert.equal(r.exitCode, 3)
+  assert.equal(r.output, 'partial')
+})
+
+test('done: long output keeps only the last tailLines lines', async () => {
+  const r = await run('seq 1 500', { tailLines: 200 })
+  const lines = r.output.split('\n')
+  assert.equal(lines.length, 200)
+  assert.equal(lines[0], '301')
+  assert.equal(lines[199], '500')
+  assert.equal(r.truncated, true)
+})
+
+test('rejected: window closed (pid gone) without exit_code', async () => {
+  const r = await run('echo never', { argvTemplate: ['bash', '-c', 'echo $$ > {job}/pid'] })
+  assert.equal(r.status, 'rejected')
+})
+
+test('not_opened: no pid within openTimeoutMs', async () => {
+  const r = await run('echo never', { argvTemplate: ['true'], openTimeoutMs: 300 })
+  assert.equal(r.status, 'not_opened')
+})
+
+test('timeout: still running after timeoutMs', async () => {
+  const r = await run('echo never', { argvTemplate: ['bash', '-c', 'echo $$ > {job}/pid; sleep 2'], timeoutMs: 300 })
+  assert.equal(r.status, 'timeout')
+})
+
+test('aborted: signal aborts the wait', async () => {
+  const ac = new AbortController()
+  setTimeout(() => ac.abort(), 200)
+  const r = await run('echo never', { argvTemplate: ['bash', '-c', 'echo $$ > {job}/pid; sleep 2'], signal: ac.signal })
+  assert.equal(r.status, 'aborted')
+})
+
+test('a terminal that cannot be spawned ends as not_opened, not a crash', async () => {
+  const r = await run('echo never', { argvTemplate: ['/nonexistent/terminal'], openTimeoutMs: 300 })
+  assert.equal(r.status, 'not_opened')
+})
