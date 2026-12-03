@@ -202,6 +202,21 @@ def test_grep_pattern_with_escaped_quote(repo):
     assert 'a"b' in validated.pipeline[0]
 
 
+@pytest.mark.parametrize(
+    "command, expected",
+    [
+        ('grep -e "x\\|y" data/a.txt', "x\\|y"),
+        ('grep -E "print\\(" data/a.txt', "print\\("),
+        ('grep -e "a\\"b" data/a.txt', 'a"b'),
+        ('grep -e "a\\\\b" data/a.txt', "a\\b"),
+        ('grep -e "tab\\t" data/a.txt', "tab\\t"),
+    ],
+)
+def test_double_quote_backslash_follows_bash(repo, command, expected):
+    validated = validate(str(repo), command, allowed(repo))
+    assert expected in validated.pipeline[0]
+
+
 def test_quoted_pipe_is_literal_argument(repo):
     validated = validate(str(repo), 'grep "x|y" data/a.txt', allowed(repo))
     assert len(validated.pipeline) == 1

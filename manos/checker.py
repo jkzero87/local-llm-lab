@@ -145,13 +145,17 @@ def _tokens(command: str) -> list[tuple[str, bool]]:
                 index = pos + 1
                 continue
             if ch == '"':
-                # Double quotes: backslash escapes the next character.
+                # Double quotes (bash rule): backslash escapes only $ ` " \ ; before any other character it stays literal.
                 quoted = True
                 pos = index + 1
                 while pos < length and command[pos] != '"':
-                    if command[pos] == "\\" and pos + 1 < length:
+                    if command[pos] == "\\" and pos + 1 < length and command[pos + 1] in "$`\"\\":
                         text.append(command[pos + 1])
                         pos += 2
+                        continue
+                    if command[pos] == "\\":
+                        text.append("\\")
+                        pos += 1
                         continue
                     text.append(command[pos])
                     pos += 1
