@@ -104,3 +104,20 @@ def test_backfill_steps_from_template_marker(tmp_path):
     s = Store(tmp_path / "t.db")
     s.backfill_manos(runs)
     assert s.task("manos", "r4")["steps_total"] == 5
+
+
+def test_backfill_keeps_live_data_for_existing_task(tmp_path):
+    runs = tmp_path / "runs"
+    _run(runs, "r9", {"task_id": "r9", "repo": "/home/x/es-audit", "status": "done",
+                      "end_ts": 160.0, "tool_calls": 7})
+    s = Store(tmp_path / "t.db")
+    assert s.ingest(ev("start", 1, task_id="r9", steps_total=4))
+    assert s.ingest(ev("progress", 2, task_id="r9", step=2, last_tool="bash"))
+    s.backfill_manos(runs)
+    r9 = s.task("manos", "r9")
+    assert r9["status"] == "done"
+    assert r9["tool_calls"] == 7
+    assert r9["steps_total"] == 4
+    assert r9["step"] == 2
+    assert r9["last_tool"] == "bash"
+    assert r9["end_ts"] == 160.0

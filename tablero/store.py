@@ -157,9 +157,21 @@ class Store:
                     steps_total = max(int(m) for m in matches)
             read_only = meta.get("read_only")
             self.conn.execute(
-                "INSERT OR REPLACE INTO tasks(source, task_id, repo, read_only, model,"
+                "INSERT INTO tasks(source, task_id, repo, read_only, model,"
                 " steps_total, step, tool_calls, last_tool, status, start_ts, end_ts, budget_s)"
-                " VALUES ('manos', ?, ?, ?, NULL, ?, NULL, ?, NULL, ?, ?, ?, NULL)",
+                " VALUES ('manos', ?, ?, ?, NULL, ?, NULL, ?, NULL, ?, ?, ?, NULL)"
+                " ON CONFLICT(source, task_id) DO UPDATE SET"
+                " repo=COALESCE(excluded.repo, tasks.repo),"
+                " read_only=COALESCE(excluded.read_only, tasks.read_only),"
+                " model=COALESCE(excluded.model, tasks.model),"
+                " steps_total=COALESCE(excluded.steps_total, tasks.steps_total),"
+                " step=COALESCE(excluded.step, tasks.step),"
+                " tool_calls=COALESCE(excluded.tool_calls, tasks.tool_calls),"
+                " last_tool=COALESCE(excluded.last_tool, tasks.last_tool),"
+                " status=COALESCE(excluded.status, tasks.status),"
+                " start_ts=COALESCE(excluded.start_ts, tasks.start_ts),"
+                " end_ts=COALESCE(excluded.end_ts, tasks.end_ts),"
+                " budget_s=COALESCE(excluded.budget_s, tasks.budget_s)",
                 (meta["task_id"], Path(meta["repo"]).name,
                  None if read_only is None else (1 if read_only else 0),
                  steps_total, meta.get("tool_calls"), meta.get("status"),

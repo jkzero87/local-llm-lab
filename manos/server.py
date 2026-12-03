@@ -84,7 +84,7 @@ mcp = MCPServer(
     name="manos",
     instructions=(
         "manos hands coding tasks to Juan's local agent (dsh + Inkling 2 Mini on Basalt) and lets you verify the result. "
-        "Flow: stack_status -> task_start(repo, prompt) -> task_wait (blocks up to ~150 s, returns status, percent and ETA; repeat while running) -> task_report -> verify with check. "
+        "Flow: stack_status -> task_start(repo, prompt) -> task_wait (blocks up to 120 s, returns status, percent and ETA; repeat while running) -> task_report -> verify with check. "
         "Only one task runs at a time. Repos must be in allowed_repos or read_only_repos; in a read-only repo the "
         "agent can read and run commands but cannot write files. The local model is small: give one concrete, "
         "self-contained task per prompt with explicit file paths and a clear stop condition. task_start refuses a task whose estimated p75 duration exceeds the available time; split it, pass available_min, or retry with force=true."
@@ -177,8 +177,8 @@ def task_status(task_id: str) -> dict:
 
 
 @mcp.tool()
-def task_wait(task_id: str, timeout_s: float = 150, delta: float = 1.0) -> dict:
-    """Block until the task changes status or timeout_s passes (max 180 s).
+def task_wait(task_id: str, timeout_s: float = 120, delta: float = 1.0) -> dict:
+    """Block until the task changes status or timeout_s passes (max 120 s: the remote bridge to this machine cuts calls at 140 s).
 
     delta: also return early when progress advances this much (0-1); default 1.0 = only on status change or timeout.
 
@@ -186,7 +186,7 @@ def task_wait(task_id: str, timeout_s: float = 150, delta: float = 1.0) -> dict:
     and source ("tablero", or "manos" when tablero is unreachable). Use it instead of polling task_status.
     """
     reload_config()
-    timeout_s = max(1.0, min(float(timeout_s), 180.0))
+    timeout_s = max(1.0, min(float(timeout_s), 120.0))
     url = (CONFIG.get("tablero") or {}).get("url")
     if url:
         view = wait_view(url, task_id, timeout_s, delta)
