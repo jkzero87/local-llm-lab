@@ -293,6 +293,7 @@ class TaskManager:
             if tablero and tablero.get("url"):
                 pulse = Pulse(url=tablero["url"], task_id=task_id, transcript=run_dir / "transcript.jsonl",
                               repo=repo_path.name, read_only=read_only, model=tablero.get("model"),
+                              prompt_chars=len(prompt),
                               steps_total=prompt_steps(prompt),
                               budget_s=float(self.config["task_timeout_min"]) * 60,
                               snapshot=lambda: self.status(task_id),

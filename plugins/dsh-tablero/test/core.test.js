@@ -145,3 +145,32 @@ test("malformed payloads are ignored and never throw", () => {
   reporter.onSessionEvent(s, null);
   assert.ok(events.length >= 1);
 });
+
+test("user/message with source kind 'user' sets prompt_chars on the following turn/start", () => {
+  const { events, reporter } = setup();
+  const s = session();
+  reporter.onSessionEvent(s, {
+    type: "user/message",
+    data: { id: "m1", role: "user", content: [{ type: "text", text: "hola mundo" }], source: { kind: "user" } },
+  });
+  reporter.onSessionEvent(s, { type: "turn/start", data: { turn: 1 } });
+
+  assert.equal(events.length, 1);
+  assert.equal(events[0].kind, "start");
+  assert.equal(events[0].prompt_chars, 10);
+});
+
+test("user/message from another source (biblioteca-cue) does not set prompt_chars", () => {
+  const { events, reporter } = setup();
+  const s = session();
+  reporter.onSessionEvent(s, {
+    type: "user/message",
+    data: { id: "m1", role: "user", content: [{ type: "text", text: "hola mundo" }], source: { kind: "biblioteca-cue" } },
+  });
+  reporter.onSessionEvent(s, { type: "turn/start", data: { turn: 1 } });
+
+  assert.equal(events.length, 1);
+  assert.equal(events[0].kind, "start");
+  assert.equal(events[0].prompt_chars, undefined);
+  assert.ok(!("prompt_chars" in events[0]));
+});

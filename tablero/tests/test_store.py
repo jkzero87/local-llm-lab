@@ -198,3 +198,45 @@ def test_existing_db_gets_last_ts_column(tmp_path):
     conn.close()
     s = Store(db)
     assert [t["task_id"] for t in s.tasks(active=True, now=110.0)] == ["t1"]
+
+
+def test_start_event_stores_prompt_chars(tmp_path):
+    s = Store(tmp_path / "t.db")
+    assert s.ingest(ev("start", 1, prompt_chars=1234))
+    t = s.task("manos", "t1")
+    assert t["prompt_chars"] == 1234
+    assert [t["prompt_chars"] for t in s.tasks()] == [1234]
+
+
+def test_start_event_without_prompt_chars_gives_none(tmp_path):
+    s = Store(tmp_path / "t.db")
+    assert s.ingest(ev("start", 1))
+    assert s.task("manos", "t1")["prompt_chars"] is None
+    assert s.tasks()[0]["prompt_chars"] is None
+
+
+def test_existing_db_gets_prompt_chars_column(tmp_path):
+    import sqlite3
+    db = tmp_path / "old.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE tasks(source TEXT, task_id TEXT, repo TEXT, read_only INTEGER, model TEXT,"
+                 " steps_total INTEGER, step INTEGER, tool_calls INTEGER, last_tool TEXT,"
+                 " status TEXT, start_ts REAL, end_ts REAL, budget_s REAL,"
+                 " PRIMARY KEY(source, task_id))")
+    conn.execute("INSERT INTO tasks(source, task_id, status, start_ts) VALUES ('manos', 't1', 'running', 100.0)")
+    conn.commit()
+    conn.close()
+    s = Store(db)
+    assert s.ingest(ev("start", 1, prompt_chars=7))
+    t = s.task("manos", "t1")
+    assert t["prompt_chars"] == 7
+
+
+def test_backfill_prompt_chars_from_prompt_txt(tmp_path):
+    runs = tmp_path / "runs"
+    _run(runs, "r1", {"task_id": "r1", "repo": "/home/x/es-audit", "status": "done",
+                      "end_ts": 160.0, "tool_calls": 1},
+         "x" * 50)
+    s = Store(tmp_path / "t.db")
+    s.backfill_manos(runs)
+    assert s.task("manos", "r1")["prompt_chars"] == 50

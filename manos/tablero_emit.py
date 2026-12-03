@@ -80,9 +80,10 @@ def post_event(url, event, timeout=1.0):
 
 class Pulse:
     def __init__(self, url, task_id, transcript, repo, read_only, model,
-                 steps_total, budget_s, snapshot, interval=5.0,
+                 steps_total, budget_s, snapshot, prompt_chars=None, interval=5.0,
                  clock=time.time, sleep=time.sleep, post=post_event,
                  max_errors=12):
+        self.prompt_chars = prompt_chars
         self.url = url
         self.task_id = task_id
         self.transcript = transcript
@@ -116,7 +117,7 @@ class Pulse:
     def run(self):
         self._send("start", repo=self.repo, read_only=self.read_only,
                    model=self.model, steps_total=self.steps_total,
-                   budget_s=self.budget_s)
+                   budget_s=self.budget_s, prompt_chars=self.prompt_chars)
         errors = 0
         while True:
             try:

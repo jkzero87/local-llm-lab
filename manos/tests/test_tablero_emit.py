@@ -78,3 +78,20 @@ def test_prompt_steps_parentheses():
     assert prompt_steps("Steps (5):") == 5
     assert prompt_steps("steps (3)") == 3
     assert prompt_steps("Steps (2) then STEP k/6") == 6
+
+
+def test_pulse_start_includes_prompt_chars(tmp_path):
+    sent = []
+
+    def boom():
+        raise RuntimeError("meta gone")
+
+    prompt = "STEP k/2"
+    pulse = Pulse(url="http://x", task_id="t1", transcript=tmp_path / "none.jsonl", repo="r",
+                  read_only=False, model=None, steps_total=None, budget_s=None,
+                  prompt_chars=len(prompt), snapshot=boom, interval=5.0,
+                  clock=lambda: 1796250000.0, sleep=lambda s: None,
+                  post=lambda url, ev, timeout=1.0: sent.append(ev) or True, max_errors=3)
+    pulse.run()
+    assert sent[0]["kind"] == "start"
+    assert sent[0]["prompt_chars"] == len(prompt)
