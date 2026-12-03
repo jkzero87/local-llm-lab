@@ -1,5 +1,8 @@
 import argparse
 import json
+import os
+import re
+import sys
 import time
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -10,6 +13,14 @@ from tablero.estimate import stats, progress, eta, fits, similar
 from tablero.store import Store
 
 MAX_WAIT_S = 180
+
+LOCAL_ORIGIN_RE = re.compile(r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$")
+
+
+def allowed_origin(origin, extra):
+    if LOCAL_ORIGIN_RE.match(origin) or origin in extra:
+        return origin
+    return None
 
 
 def view(task, history, now_ts):
@@ -35,6 +46,8 @@ def view(task, history, now_ts):
 
 def make_server(store, host="127.0.0.1", port=8097, now=time.time):
     cond = threading.Condition()
+    extra = set(o.strip() for o in os.environ.get("TABLERO_ORIGINS", "").split(",") if o.strip())
+    bad_seen = set()
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -42,14 +55,30 @@ def make_server(store, host="127.0.0.1", port=8097, now=time.time):
         def log_message(self, *args):
             pass
 
+        def _allowed_origin_header(self):
+            origin = self.headers.get("Origin")
+            if not origin:
+                return None
+            if allowed_origin(origin, extra):
+                return origin
+            if origin not in bad_seen:
+                bad_seen.add(origin)
+                print(f"tablero: origin not allowed: {origin}", file=sys.stderr, flush=True)
+            return None
+
         def send_json(self, status, obj, extra_headers=None):
             body = json.dumps(obj).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
-            if extra_headers:
-                for k, v in extra_headers.items():
-                    self.send_header(k, v)
+            headers = dict(extra_headers or {})
+            if self.command == "GET":
+                origin = self._allowed_origin_header()
+                if origin:
+                    headers["Access-Control-Allow-Origin"] = origin
+                    headers["Vary"] = "Origin"
+            for k, v in headers.items():
+                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
 
@@ -60,6 +89,15 @@ def make_server(store, host="127.0.0.1", port=8097, now=time.time):
                 length = 0
             raw = self.rfile.read(length) if length > 0 else b""
             return json.loads(raw)
+
+        def do_OPTIONS(self):
+            self.send_response(204)
+            origin = self._allowed_origin_header()
+            if origin:
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Access-Control-Allow-Methods", "GET")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.end_headers()
 
         def do_POST(self):
             parts = urlsplit(self.path)
@@ -206,6 +244,10 @@ def make_server(store, host="127.0.0.1", port=8097, now=time.time):
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "keep-alive")
+            origin = self._allowed_origin_header()
+            if origin:
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
             self.end_headers()
             while True:
                 with cond:

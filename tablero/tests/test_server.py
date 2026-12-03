@@ -178,3 +178,66 @@ def test_task_view_no_eta_range_when_done(srv):
     assert code == 200
     assert v["status"] == "done"
     assert v["eta_range"] is None
+
+
+def get_with_origin(url, origin):
+    req = urllib.request.Request(url, headers={"Origin": origin})
+    with urllib.request.urlopen(req, timeout=5) as r:
+        return r.status, r.headers, json.loads(r.read())
+
+
+def test_get_tasks_cors_allowed_127(srv):
+    base, _ = srv
+    status, headers, _ = get_with_origin(base + "/tasks", "http://127.0.0.1:5173")
+    assert status == 200
+    assert headers["Access-Control-Allow-Origin"] == "http://127.0.0.1:5173"
+    assert headers["Vary"] == "Origin"
+
+
+def test_get_tasks_cors_localhost(srv):
+    base, _ = srv
+    _, headers, _ = get_with_origin(base + "/tasks", "http://localhost")
+    assert headers["Access-Control-Allow-Origin"] == "http://localhost"
+
+
+def test_get_tasks_cors_disallowed_origin(srv):
+    base, _ = srv
+    _, headers, _ = get_with_origin(base + "/tasks", "https://evil.example")
+    assert headers.get("Access-Control-Allow-Origin") is None
+
+
+def test_get_tasks_cors_extra_origin_from_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("TABLERO_ORIGINS", "app://dsh")
+    store = Store(tmp_path / "t.db")
+    server = make_server(store, port=0, now=lambda: T0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        _, headers, _ = get_with_origin(base + "/tasks", "app://dsh")
+        assert headers["Access-Control-Allow-Origin"] == "app://dsh"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_options_tasks_allowed_origin(srv):
+    base, _ = srv
+    req = urllib.request.Request(base + "/tasks", method="OPTIONS",
+                                 headers={"Origin": "http://127.0.0.1:5173"})
+    with urllib.request.urlopen(req, timeout=5) as r:
+        assert r.status == 204
+        assert r.headers["Access-Control-Allow-Origin"] == "http://127.0.0.1:5173"
+        assert r.headers["Access-Control-Allow-Methods"] == "GET"
+        assert r.headers["Access-Control-Allow-Headers"] == "Content-Type"
+
+
+def test_post_events_no_cors_header(srv):
+    base, _ = srv
+    req = urllib.request.Request(
+        base + "/events",
+        data=json.dumps(ev("start", 1, T0, repo="es-audit")).encode(),
+        method="POST",
+        headers={"Content-Type": "application/json", "Origin": "http://127.0.0.1:5173"})
+    with urllib.request.urlopen(req, timeout=5) as r:
+        assert r.headers.get("Access-Control-Allow-Origin") is None
+        assert r.headers.get("Vary") is None
