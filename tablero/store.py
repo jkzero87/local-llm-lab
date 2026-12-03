@@ -152,7 +152,7 @@ class Store:
             steps_total = None
             prompt_path = meta_path.parent / "prompt.txt"
             if prompt_path.exists():
-                matches = re.findall(r"STEP\s+\d+\s*/\s*(\d+)", prompt_path.read_text())
+                matches = re.findall(r"STEP\s+(?:\d+|k)\s*/\s*(\d+)", prompt_path.read_text())
                 if matches:
                     steps_total = max(int(m) for m in matches)
             read_only = meta.get("read_only")

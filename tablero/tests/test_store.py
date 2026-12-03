@@ -94,3 +94,13 @@ def test_backfill_manos(tmp_path):
     assert r2["steps_total"] is None
     assert r2["end_ts"] is None
     assert r2["read_only"] is True
+
+
+def test_backfill_steps_from_template_marker(tmp_path):
+    runs = tmp_path / "runs"
+    _run(runs, "r4", {"task_id": "r4", "repo": "/home/x/es-audit", "read_only": False,
+                      "start_ts": 1.0, "end_ts": 2.0, "status": "done", "tool_calls": 1},
+         'Before starting each step, print a line exactly like "STEP k/5".')
+    s = Store(tmp_path / "t.db")
+    s.backfill_manos(runs)
+    assert s.task("manos", "r4")["steps_total"] == 5
