@@ -184,6 +184,6 @@ def fit_warning(estimate, available_s):
     return f"estimate p75 {estimate['p75'] / 60:.1f} min exceeds the available {available_s / 60:.1f} min (based on {estimate['n']} similar tasks, level {estimate['level']})"
 
 
-def wait_view(url, task_id, timeout_s):
+def wait_view(url, task_id, timeout_s, delta=1.0):
     """GET the tablero wait view for a task; return the view dict or None."""
-    return tablero_get(url, f"/wait/manos/{task_id}?timeout={timeout_s}", timeout=timeout_s + 10)
+    return tablero_get(url, f"/wait/manos/{task_id}?timeout={timeout_s}&delta={delta}", timeout=timeout_s + 10)

@@ -142,3 +142,39 @@ def test_stream_first_message(srv):
         assert line.startswith("data: ")
         snap = json.loads(line[len("data: "):])
         assert [t["task_id"] for t in snap["tasks"]] == ["live"]
+
+
+def test_wait_delta_one_ignores_progress(srv):
+    base, clock = srv
+    post(base + "/events", ev("start", 1, T0, repo="es-audit", read_only=False, steps_total=4))
+
+    def progress_later():
+        time.sleep(0.3)
+        post(base + "/events", ev("progress", 2, T0 + 60, step=2, tool_calls=5))
+    threading.Thread(target=progress_later).start()
+    t = time.time()
+    _, v = get(base + "/wait/manos/live?timeout=1&delta=1")
+    assert v["reason"] == "timeout" and time.time() - t >= 0.8
+
+
+def test_wait_delta_progress(srv):
+    base, clock = srv
+    post(base + "/events", ev("start", 1, T0, repo="es-audit", read_only=False, steps_total=4))
+
+    def progress_later():
+        time.sleep(0.3)
+        post(base + "/events", ev("progress", 2, T0 + 60, step=2, tool_calls=5))
+    threading.Thread(target=progress_later).start()
+    t = time.time()
+    _, v = get(base + "/wait/manos/live?timeout=1&delta=0.1")
+    assert v["reason"] == "progress" and time.time() - t < 1
+
+
+def test_task_view_no_eta_range_when_done(srv):
+    base, clock = srv
+    post(base + "/events", ev("start", 1, T0, repo="es-audit", read_only=False, steps_total=4))
+    post(base + "/events", ev("end", 2, T0 + 100, status="done", tool_calls=20))
+    code, v = get(base + "/tasks/manos/live")
+    assert code == 200
+    assert v["status"] == "done"
+    assert v["eta_range"] is None

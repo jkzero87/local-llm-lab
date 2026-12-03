@@ -27,7 +27,7 @@ def view(task, history, now_ts):
     out["elapsed_s"] = elapsed
     out["pct"] = pct
     out["eta_s"] = eta(elapsed, pct, st)
-    out["eta_range"] = ([max(st["p25"] - elapsed, 0), max(st["p75"] - elapsed, 0)] if st else None)
+    out["eta_range"] = ([max(st["p25"] - elapsed, 0), max(st["p75"] - elapsed, 0)] if st and task.get("status") == "running" else None)
     out["similar_n"] = len(found)
     out["similar_level"] = level
     return out
@@ -167,6 +167,14 @@ def make_server(store, host="127.0.0.1", port=8097, now=time.time):
                     timeout = min(float(timeout_raw), MAX_WAIT_S)
                 except ValueError:
                     timeout = MAX_WAIT_S
+            delta_raw = qs.get("delta", [None])[0]
+            if delta_raw is None:
+                delta = 0.10
+            else:
+                try:
+                    delta = float(delta_raw)
+                except ValueError:
+                    delta = 0.10
             with cond:
                 initial = store.task(source, task_id)
                 if initial is None:
@@ -182,7 +190,7 @@ def make_server(store, host="127.0.0.1", port=8097, now=time.time):
                     if v["status"] != v0["status"]:
                         reason = "status"
                         break
-                    if v["pct"] is not None and v["pct"] >= (v0["pct"] or 0) + 0.10:
+                    if delta < 1 and v["pct"] is not None and v["pct"] >= (v0["pct"] or 0) + delta:
                         reason = "progress"
                         break
                     remaining = deadline - time.time()

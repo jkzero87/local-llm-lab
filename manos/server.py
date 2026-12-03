@@ -177,8 +177,10 @@ def task_status(task_id: str) -> dict:
 
 
 @mcp.tool()
-def task_wait(task_id: str, timeout_s: float = 150) -> dict:
-    """Block until the task changes status, advances 10 points, or timeout_s passes (max 180 s).
+def task_wait(task_id: str, timeout_s: float = 150, delta: float = 1.0) -> dict:
+    """Block until the task changes status or timeout_s passes (max 180 s).
+
+    delta: also return early when progress advances this much (0-1); default 1.0 = only on status change or timeout.
 
     Returns status, pct (0-1), eta_s, eta_range, elapsed_s, tool_calls, step, steps_total, reason
     and source ("tablero", or "manos" when tablero is unreachable). Use it instead of polling task_status.
@@ -187,7 +189,7 @@ def task_wait(task_id: str, timeout_s: float = 150) -> dict:
     timeout_s = max(1.0, min(float(timeout_s), 180.0))
     url = (CONFIG.get("tablero") or {}).get("url")
     if url:
-        view = wait_view(url, task_id, timeout_s)
+        view = wait_view(url, task_id, timeout_s, delta)
         if view is not None:
             keys = ("status", "pct", "eta_s", "eta_range", "elapsed_s", "tool_calls", "step", "steps_total", "reason")
             return _warn({"task_id": task_id, **{k: view.get(k) for k in keys}, "source": "tablero"})
