@@ -359,3 +359,15 @@ def test_report_with_no_changes_says_none_everywhere(tmp_path):
     assert "(none)" in commits
     assert "(none)" in files
     assert "(none)" in uncommitted
+
+
+def test_final_returns_final_text_and_empty_commits(setup):
+    manager, repo = setup
+    task_id = manager.start(str(repo), "edit things")["task_id"]
+    status = wait(manager, task_id)
+    assert status["status"] == "done"
+    final = manager.final(task_id)
+    assert final["task_id"] == task_id
+    assert final["status"] == "done"
+    assert final["final_text"] == "All done."
+    assert final["commits"] == []

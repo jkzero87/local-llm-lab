@@ -393,6 +393,35 @@ class TaskManager:
             result["exit_code"] = meta.get("exit_code")
         return result
 
+    def final(self, task_id: str) -> dict:
+        """Final assistant message (up to 6000 chars), commits made during the task and uncommitted tracked changes."""
+        st = self.status(task_id)
+        meta = self._read_meta(task_id)
+        info = parse_transcript(self.runs / task_id / "transcript.jsonl")
+        final_text = info["final_text"] if info["final_text"] is not None else (info["last_text"] or "")
+        if len(final_text) > 6000:
+            omitted = len(final_text) - 6000
+            final_text = final_text[:6000] + f"\n[TRUNCATED: {omitted} more chars]"
+        repo = Path(meta["repo"])
+        start_iso = meta.get("start")
+        _, end_branch_out = _git(repo, "branch", "--show-current")
+        end_branch = end_branch_out.strip() or "(detached HEAD)"
+        code, end_head_out = _git(repo, "rev-parse", "HEAD")
+        end_head = end_head_out.strip() if code == 0 else None
+        commits = self._commits_during_task(repo, meta, end_branch, start_iso, end_head)
+        _, status_out = _git(repo, "status", "--short")
+        tracked = [line for line in status_out.splitlines() if not line.startswith("??")]
+        uncommitted = "\n".join(tracked).strip()
+        return {
+            "task_id": task_id,
+            "status": st["status"],
+            "elapsed_s": st["elapsed_s"],
+            "tool_calls": st["tool_calls"],
+            "final_text": final_text,
+            "commits": commits,
+            "uncommitted": uncommitted,
+        }
+
     def _commits_during_task(self, repo: Path, meta: dict, end_branch: str | None, start_iso: str | None, end_head: str | None) -> list[str]:
         """Commits made during the task, as ['<short-hash> <subject>'] lines.
 

@@ -62,3 +62,14 @@ def test_curl_can_feed_grep(repo):
 def test_refuses_everything_else(repo, command):
     with pytest.raises(CheckRejected):
         validate(str(repo), command, [str(repo)])
+
+
+def test_accepts_stats_path(repo):
+    assert validate(str(repo), "curl -s http://127.0.0.1:8097/stats", [str(repo)]).pipeline == [
+        [*HARDENED, "http://127.0.0.1:8097/stats"]
+    ]
+
+
+def test_refuses_statsx_path(repo):
+    with pytest.raises(CheckRejected):
+        validate(str(repo), "curl -s http://127.0.0.1:8097/statsx", [str(repo)])

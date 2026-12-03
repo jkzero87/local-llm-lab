@@ -50,7 +50,7 @@ FIND_ACTIONS = {"-print", "-print0", "-printf", "-ls", "-quit", "-prune"}
 # curl reads only the local tablero service: GET, http, 127.0.0.1:8097, /tasks... or /estimate...
 TABLERO_PREFIX = "http://127.0.0.1:8097/"
 CURL_FLAGS = {"-s", "-S", "-sS", "--silent", "--show-error"}
-CURL_PATH = re.compile(r"^(tasks|estimate)(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*(\?[A-Za-z0-9._=&%-]*)?$")
+CURL_PATH = re.compile(r"^(tasks|estimate|stats)(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*(\?[A-Za-z0-9._=&%-]*)?$")
 CURL_HARDENED = ["curl", "--silent", "--show-error", "--max-time", "10", "--proto", "=http"]
 
 
@@ -213,7 +213,7 @@ def _check_curl(argv: list[str]) -> None:
         raise CheckRejected("curl takes only -s/-S and exactly one URL")
     url = urls[0]
     if not url.startswith(TABLERO_PREFIX) or not CURL_PATH.match(url[len(TABLERO_PREFIX):]):
-        raise CheckRejected(f"curl may only GET {TABLERO_PREFIX}tasks... or {TABLERO_PREFIX}estimate...")
+        raise CheckRejected(f"curl may only GET {TABLERO_PREFIX}tasks... or {TABLERO_PREFIX}estimate... or {TABLERO_PREFIX}stats...")
 
 
 def _check_segment(repo: Path, argv: list[str]) -> None:

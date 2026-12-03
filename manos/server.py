@@ -84,7 +84,7 @@ mcp = MCPServer(
     name="manos",
     instructions=(
         "manos hands coding tasks to Juan's local agent (dsh + Inkling 2 Mini on Basalt) and lets you verify the result. "
-        "Flow: stack_status -> task_start(repo, prompt) -> task_wait (blocks up to 120 s, returns status, percent and ETA; repeat while running) -> task_report -> verify with check. "
+        "Flow: stack_status -> task_start(repo, prompt) -> task_wait (blocks up to 120 s, returns status, percent and ETA; repeat while running) -> task_final (or task_report for the full call log) -> verify with check. "
         "Only one task runs at a time. Repos must be in allowed_repos or read_only_repos; in a read-only repo the "
         "agent can read and run commands but cannot write files. The local model is small: give one concrete, "
         "self-contained task per prompt with explicit file paths and a clear stop condition. task_start refuses a task whose estimated p75 duration exceeds the available time; split it, pass available_min, or retry with force=true."
@@ -221,6 +221,16 @@ def task_report(task_id: str) -> str:
 
 
 @mcp.tool()
+def task_final(task_id: str) -> dict:
+    """Return only the final assistant message (up to 6000 chars), the commits made during the task and uncommitted tracked changes. Cheaper than task_report when you do not need the per-call log."""
+    reload_config()
+    try:
+        return _warn(TASKS.final(task_id))
+    except TaskError as error:
+        return _warn({"error": str(error)})
+
+
+@mcp.tool()
 def task_stop(task_id: str) -> dict:
     """Kill the dsh process tree of a running task."""
     reload_config()
@@ -235,7 +245,7 @@ def check(repo: str, command: str) -> str:
     """Run one read-only command in a repo from allowed_repos or read_only_repos to verify a task's result.
 
     Allowed programs: git (status, diff, log, show), grep, rg, head, tail, wc, ls, cat, find,
-    curl (GET http://127.0.0.1:8097/tasks... or /estimate... only; quote URLs that contain &)
+    curl (GET http://127.0.0.1:8097/tasks... or /estimate... or /stats... only; quote URLs that contain &)
     (no -delete/-exec). `|` may join allowed programs; no ;, &&, redirection or subshells.
     No shell: unquoted globs are expanded inside the repo; paths must stay inside it.
     Secret-looking files (.env*, *key*, *secret*, *token*, *.pem, credentials*) are refused,
