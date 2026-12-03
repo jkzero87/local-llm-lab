@@ -126,3 +126,29 @@ export function tableRows(tasks) {
   }
   return rows;
 }
+
+/**
+ * Short chip text for the dsh session header: at most ~15 characters.
+ * One task: "▶ 42% ~3m" (or "▶ 5m" elapsed when there is no estimate; percent left out when unknown).
+ * Several:  "▶ 3 · ~3m" (time left of the one that ends first), or "▶ 3 · 12m" (longest elapsed) without estimates.
+ * "" when nothing is running (the chip hides), "tablero: off" when the service is unreachable (null).
+ * Stale tasks never count.
+ */
+export function chipFor(tasks) {
+  if (tasks === null || tasks === undefined) return "tablero: off";
+  const list = tasks.filter((t) => t && t.status !== "stale");
+  if (list.length === 0) return "";
+  const has = (v) => v !== null && v !== undefined;
+  if (list.length === 1) {
+    const t = list[0];
+    const parts = ["▶"];
+    if (has(t.pct)) parts.push(pctStr(t.pct));
+    parts.push(has(t.eta_s) ? `~${fmtDuration(t.eta_s)}` : fmtDuration(t.elapsed_s));
+    return parts.join(" ");
+  }
+  const etas = list.map((t) => t.eta_s).filter(has);
+  const tail = etas.length
+    ? `~${fmtDuration(Math.min(...etas))}`
+    : fmtDuration(Math.max(...list.map((t) => t.elapsed_s ?? 0)));
+  return `▶ ${list.length} · ${tail}`;
+}

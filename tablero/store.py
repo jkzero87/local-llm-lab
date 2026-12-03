@@ -7,12 +7,14 @@ from pathlib import Path
 SOURCES = {"manos", "dsh", "claude-code"}
 KINDS = {"start", "progress", "end"}
 STATUSES = {"running", "done", "failed", "stopped"}
+STALE_S = 600
 
 _SCHEMA_TASKS = """
 CREATE TABLE IF NOT EXISTS tasks(
     source TEXT, task_id TEXT, repo TEXT, read_only INTEGER, model TEXT,
     steps_total INTEGER, step INTEGER, tool_calls INTEGER, last_tool TEXT,
     status TEXT, start_ts REAL, end_ts REAL, budget_s REAL, pred_p50 REAL,
+    last_ts REAL,
     PRIMARY KEY(source, task_id))
 """
 _SCHEMA_EVENTS = """
@@ -31,13 +33,15 @@ class Store:
         cols = [r[1] for r in self.conn.execute("PRAGMA table_info(tasks)")]
         if "pred_p50" not in cols:
             self.conn.execute("ALTER TABLE tasks ADD COLUMN pred_p50 REAL")
+        if "last_ts" not in cols:
+            self.conn.execute("ALTER TABLE tasks ADD COLUMN last_ts REAL")
         self.conn.commit()
 
     def _row_to_dict(self, row):
         if row is None:
             return None
         (source, task_id, repo, read_only, model, steps_total, step, tool_calls,
-         last_tool, status, start_ts, end_ts, budget_s, pred_p50) = row
+         last_tool, status, start_ts, end_ts, budget_s, pred_p50, last_ts) = row
         return {
             "source": source,
             "task_id": task_id,
@@ -53,6 +57,7 @@ class Store:
             "end_ts": end_ts,
             "budget_s": budget_s,
             "pred_p50": pred_p50,
+            "last_ts": last_ts,
         }
 
     def ingest(self, event):
@@ -84,7 +89,8 @@ class Store:
 
         row = self.conn.execute(
             "SELECT source, task_id, repo, read_only, model, steps_total, step, "
-            "tool_calls, last_tool, status, start_ts, end_ts, budget_s, pred_p50 "
+            "tool_calls, last_tool, status, start_ts, end_ts, budget_s, pred_p50, "
+            "last_ts "
             "FROM tasks WHERE source=? AND task_id=?",
             (source, task_id)).fetchone()
 
@@ -94,7 +100,8 @@ class Store:
                 (source, task_id, ts))
             row = self.conn.execute(
                 "SELECT source, task_id, repo, read_only, model, steps_total, step, "
-                "tool_calls, last_tool, status, start_ts, end_ts, budget_s, pred_p50 "
+                "tool_calls, last_tool, status, start_ts, end_ts, budget_s, pred_p50, "
+                "last_ts "
                 "FROM tasks WHERE source=? AND task_id=?",
                 (source, task_id)).fetchone()
 
@@ -115,6 +122,9 @@ class Store:
             fields["end_ts"] = ts
             fields["status"] = event.get("status", "done")
 
+        old_last_ts = row[14] if row is not None else None
+        fields["last_ts"] = max(old_last_ts, ts) if old_last_ts is not None else ts
+
         if fields:
             sets = ", ".join(f"{k}=?" for k in fields)
             self.conn.execute(
@@ -134,23 +144,33 @@ class Store:
     def task(self, source, task_id):
         row = self.conn.execute(
             "SELECT source, task_id, repo, read_only, model, steps_total, step, "
-            "tool_calls, last_tool, status, start_ts, end_ts, budget_s, pred_p50 "
+            "tool_calls, last_tool, status, start_ts, end_ts, budget_s, pred_p50, "
+            "last_ts "
             "FROM tasks WHERE source=? AND task_id=?",
             (source, task_id)).fetchone()
         return self._row_to_dict(row)
 
-    def tasks(self, active=False):
+    def tasks(self, active=False, now=None):
+        cols = ("source, task_id, repo, read_only, model, steps_total, step, "
+                "tool_calls, last_tool, status, start_ts, end_ts, budget_s, pred_p50, "
+                "last_ts")
         if active:
             rows = self.conn.execute(
-                "SELECT source, task_id, repo, read_only, model, steps_total, step, "
-                "tool_calls, last_tool, status, start_ts, end_ts, budget_s, pred_p50 "
-                "FROM tasks WHERE status='running' ORDER BY start_ts").fetchall()
+                f"SELECT {cols} FROM tasks WHERE status='running' ORDER BY start_ts").fetchall()
         else:
             rows = self.conn.execute(
-                "SELECT source, task_id, repo, read_only, model, steps_total, step, "
-                "tool_calls, last_tool, status, start_ts, end_ts, budget_s, pred_p50 "
-                "FROM tasks ORDER BY start_ts").fetchall()
-        return [self._row_to_dict(r) for r in rows]
+                f"SELECT {cols} FROM tasks ORDER BY start_ts").fetchall()
+        out = []
+        for r in rows:
+            d = self._row_to_dict(r)
+            if now is not None and d["status"] == "running":
+                last = d["last_ts"] if d["last_ts"] is not None else d["start_ts"]
+                if last is not None and last < now - STALE_S:
+                    if active:
+                        continue
+                    d["status"] = "stale"
+            out.append(d)
+        return out
 
     def backfill_manos(self, runs_dir):
         runs_dir = Path(runs_dir)

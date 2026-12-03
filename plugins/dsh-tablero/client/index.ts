@@ -15,7 +15,7 @@
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import * as React from 'react'
 import { useEffect, useState } from 'react'
-import { lineFor, tableRows } from './format.js'
+import { chipFor, lineFor, tableRows } from './format.js'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 
@@ -98,13 +98,13 @@ function useTasks(url: string): TaskView[] | null {
 
 function TableroChip({ onOpen }: { onOpen: () => void }): React.ReactElement | null {
   const tasks = useTasks(CHIP_URL)
-
-  if (tasks !== null && tasks.length === 0) return null
+  const text = chipFor(tasks)
+  if (text === "") return null
   return React.createElement('span', {
     style: { ...MUTED_STYLE, cursor: 'pointer' },
     onClick: onOpen,
-    title: 'Open the Tablero tab',
-  }, lineFor(tasks))
+    title: lineFor(tasks),
+  }, text)
 }
 
 function sortedBoardTasks(tasks: TaskView[]): TaskView[] {

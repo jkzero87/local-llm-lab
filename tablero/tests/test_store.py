@@ -1,4 +1,6 @@
 import json
+import time
+from datetime import datetime
 
 import pytest
 
@@ -130,3 +132,69 @@ def test_set_prediction_only_fills_null(tmp_path):
     assert s.task("manos", "t1")["pred_p50"] == 200.0
     assert s.set_prediction("manos", "t1", 999.0) is False
     assert s.task("manos", "t1")["pred_p50"] == 200.0
+
+
+def _T():
+    return datetime.fromisoformat("2026-12-02T19:00:00-05:00").timestamp()
+
+
+def _iso(ts):
+    return time.strftime("%Y-%m-%dT%H:%M:%S-05:00", time.gmtime(ts - 5 * 3600))
+
+
+def test_stale_running_task_leaves_active_list(tmp_path):
+    s = Store(tmp_path / "t.db")
+    s.ingest(ev("start", 1))
+    T = _T()
+    assert s.tasks(active=True, now=T + 601) == []
+    [t] = s.tasks(now=T + 601)
+    assert t["status"] == "stale"
+
+
+def test_progress_keeps_task_active(tmp_path):
+    s = Store(tmp_path / "t.db")
+    T = _T()
+    s.ingest(ev("start", 1))
+    s.ingest(ev("progress", 2, ts=_iso(T + 500), tool_calls=1))
+    assert [t["task_id"] for t in s.tasks(active=True, now=T + 700)] == ["t1"]
+
+
+def test_new_event_revives_stale_task(tmp_path):
+    s = Store(tmp_path / "t.db")
+    T = _T()
+    s.ingest(ev("start", 1))
+    [t] = s.tasks(now=T + 700)
+    assert t["status"] == "stale"
+    s.ingest(ev("progress", 2, ts=_iso(T + 700), step=1, tool_calls=1))
+    [t] = s.tasks(active=True, now=T + 701)
+    assert t["status"] == "running"
+
+
+def test_finished_task_never_stale(tmp_path):
+    s = Store(tmp_path / "t.db")
+    T = _T()
+    s.ingest(ev("start", 1))
+    s.ingest(ev("end", 2, ts=_iso(T + 10), status="done"))
+    [t] = s.tasks(now=T + 10000)
+    assert t["status"] == "done"
+
+
+def test_now_none_keeps_old_behaviour(tmp_path):
+    s = Store(tmp_path / "t.db")
+    s.ingest(ev("start", 1))
+    assert [t["task_id"] for t in s.tasks(active=True)] == ["t1"]
+
+
+def test_existing_db_gets_last_ts_column(tmp_path):
+    import sqlite3
+    db = tmp_path / "old.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE tasks(source TEXT, task_id TEXT, repo TEXT, read_only INTEGER, model TEXT,"
+                 " steps_total INTEGER, step INTEGER, tool_calls INTEGER, last_tool TEXT,"
+                 " status TEXT, start_ts REAL, end_ts REAL, budget_s REAL,"
+                 " PRIMARY KEY(source, task_id))")
+    conn.execute("INSERT INTO tasks(source, task_id, status, start_ts) VALUES ('manos', 't1', 'running', 100.0)")
+    conn.commit()
+    conn.close()
+    s = Store(db)
+    assert [t["task_id"] for t in s.tasks(active=True, now=110.0)] == ["t1"]
