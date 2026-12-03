@@ -4,6 +4,7 @@ allowed_repos = [
   "/home/jkzero/local-llm-lab",
   "/home/jkzero/jira-rag",
   "/home/jkzero/es-reasoning-finetune",
+  "/home/jkzero/biblioteca",
 ]
 # Tasks here run with dsh's read-only permission preset ([dsh] read_only_permission_mode);
 # check accepts them too. manos never writes to them (no stash snapshot, no index refresh).
