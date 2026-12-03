@@ -72,3 +72,12 @@ service is verified directly.
 - Whether the desktop webview may fetch 127.0.0.1:8097 (fallback: server half proxies).
 - manos `check` splits on `|` even inside quotes (breaks grep "a\|b"). Small fix.
 - Tokens: tracked later from Basalt logs; v1 uses time and tool calls.
+
+## Resolved on 2026-12-02 (build day)
+- dsh server plugins observe turns via ctx.on('session/event') filtering 'turn/start', 'tool/call', 'turn/end' (packages/core/session/src/types.ts:294,303); plugins/dsh-tablero reports only inside the desktop app (process.versions.electron) because manos already reports headless tasks.
+- The client half is built with the harness preset from outside the monorepo: tsdown.config.ts imports clientBundle from ~/deepseek-harness/packages/client/tsdown.client.ts, keeps only the client config and overrides its entry; run the .bin/tsdown shim directly (it is a shell script, not JS).
+- The desktop UI origin is dsh-app://app; tablero allows it by default (CORS).
+- The remote bridge to this machine cuts tool calls at 140 s, so task_wait is capped at 120 s and waits for status changes only by default (delta=1.0).
+- manos tests need manos/.venv/bin/python3; inside the task sandbox only the two bwrap-nesting tests fail. Repo facts and the task protocol live in AGENTS.md, which dsh loads automatically.
+- Calibration: pred_p50 is stored at task start; GET /stats and `tablero.cli stats` report median absolute error per source.
+- Open: the Inkling model profile in plugins/dsh-preset-standard-light is applied only inside the desktop app (process.versions.electron), so headless manos tasks run without it.
