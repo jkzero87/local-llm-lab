@@ -37,7 +37,9 @@ def view(task, history, now_ts):
     out = dict(task)
     out["elapsed_s"] = elapsed
     out["pct"] = pct
-    out["eta_s"] = eta(elapsed, pct, st)
+    overrun = bool(task.get("status") == "running" and st is not None and elapsed > st["p75"])
+    out["overrun"] = overrun
+    out["eta_s"] = None if overrun else eta(elapsed, pct, st)
     out["eta_range"] = ([max(st["p25"] - elapsed, 0), max(st["p75"] - elapsed, 0)] if st and task.get("status") == "running" else None)
     out["similar_n"] = len(found)
     out["similar_level"] = level

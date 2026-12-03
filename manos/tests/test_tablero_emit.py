@@ -72,3 +72,9 @@ def test_pulse_never_raises_when_snapshot_fails(tmp_path):
                   post=lambda url, ev, timeout=1.0: sent.append(ev) or True, max_errors=3)
     pulse.run()
     assert [e["kind"] for e in sent] == ["start"]
+
+
+def test_prompt_steps_parentheses():
+    assert prompt_steps("Steps (5):") == 5
+    assert prompt_steps("steps (3)") == 3
+    assert prompt_steps("Steps (2) then STEP k/6") == 6

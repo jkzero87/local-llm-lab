@@ -13,7 +13,7 @@ import time
 from datetime import datetime
 from urllib import request
 
-_PROMPT_RE = re.compile(r"STEP\s+(?:\d+|k)\s*/\s*(\d+)")
+_PROMPT_RE = re.compile(r"STEP\s+(?:\d+|k)\s*/\s*(\d+)|STEPS\s*\(\s*(\d+)\s*\)", re.IGNORECASE)
 _SCAN_RE = re.compile(r"STEP\s+(\d+)\s*/\s*(\d+)")
 
 
@@ -21,7 +21,7 @@ def prompt_steps(prompt):
     """Return the max N in the given prompt, or None."""
     if not isinstance(prompt, str):
         return None
-    matches = _PROMPT_RE.findall(prompt)
+    matches = [m.group(1) or m.group(2) for m in _PROMPT_RE.finditer(prompt)]
     if not matches:
         return None
     return max(int(n) for n in matches)

@@ -241,3 +241,28 @@ def test_post_events_no_cors_header(srv):
     with urllib.request.urlopen(req, timeout=5) as r:
         assert r.headers.get("Access-Control-Allow-Origin") is None
         assert r.headers.get("Vary") is None
+
+
+def test_task_view_overrun_true(srv):
+    base, clock = srv
+    post(base + "/events", ev("start", 1, T0, repo="es-audit", read_only=False, steps_total=4))
+    post(base + "/events", ev("progress", 2, T0 + 60, step=2, tool_calls=5))
+    clock.t = T0 + 400
+    code, v = get(base + "/tasks/manos/live")
+    assert code == 200
+    assert v["status"] == "running"
+    assert v["similar_n"] == 3 and v["similar_level"] == "steps"
+    assert v["elapsed_s"] == pytest.approx(400)
+    assert v["overrun"] is True
+    assert v["eta_s"] is None
+
+
+def test_task_view_overrun_false(srv):
+    base, clock = srv
+    post(base + "/events", ev("start", 1, T0, repo="es-audit", read_only=False, steps_total=4))
+    post(base + "/events", ev("progress", 2, T0 + 60, step=2, tool_calls=5))
+    clock.t = T0 + 70
+    code, v = get(base + "/tasks/manos/live")
+    assert code == 200
+    assert v["overrun"] is False
+    assert v["eta_s"] is not None
