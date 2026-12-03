@@ -20,7 +20,7 @@ function setup(command, reason = 'test reason', { failV = false } = {}) {
     + `[ "$1" = "-v" ] && exit ${failV ? 1 : 0}\nexec "$@"\n`)
   chmodSync(fake, 0o755)
   const r = spawnSync('bash', [SCRIPT, job], {
-    input: '\n', encoding: 'utf8', env: { ...process.env, ROOT_RUN_SUDO: fake },
+    input: '', encoding: 'utf8', env: { ...process.env, ROOT_RUN_SUDO: fake },
   })
   return { dir, job, r }
 }
@@ -53,7 +53,7 @@ test('shows reason and exact command before running, and asks sudo -k first', ()
   const calls = readFileSync(join(dir, 'sudo-calls'), 'utf8').trim().split('\n')
   assert.equal(calls[0], '-k')
   assert.equal(calls[1], '-v')
-  assert.match(calls[2], /^bash .*\/job\/command$/)
+  assert.match(calls[2], /^script -q -e -c bash \S*\/job\/command \S*\/job\/output\.log$/)
 })
 
 test('writes its pid at start', () => {
@@ -76,4 +76,29 @@ test('auth failure: auth_failed written, command not run, no exit_code', () => {
   assert.ok(!r.stdout.includes('should-not-run\n=='))
   const calls = readFileSync(join(dir, 'sudo-calls'), 'utf8').trim().split('\n')
   assert.deepEqual(calls, ['-k', '-v'])
+})
+
+test('a background child that keeps the output open does not block the result', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rootrun-'))
+  const job = join(dir, 'job')
+  spawnSync('mkdir', [job])
+  writeFileSync(join(job, 'command'), '(sleep 20 &)\necho done\n')
+  writeFileSync(join(job, 'reason'), 'hang check')
+  const fake = join(dir, 'fake-sudo')
+  writeFileSync(fake, '#!/bin/sh\n[ "$1" = "-k" ] && exit 0\n[ "$1" = "-v" ] && exit 0\nexec "$@"\n')
+  chmodSync(fake, 0o755)
+  const t0 = Date.now()
+  spawnSync('bash', [SCRIPT, job], { input: '', stdio: ['pipe', 'ignore', 'ignore'], env: { ...process.env, ROOT_RUN_SUDO: fake } })
+  assert.ok(Date.now() - t0 < 10000, `took ${Date.now() - t0} ms`)
+  assert.equal(readFileSync(join(job, 'exit_code'), 'utf8').trim(), '0')
+  assert.match(readFileSync(join(job, 'output.log'), 'utf8'), /done/)
+})
+
+test('the window uses colours: command in green, warning in red, success line in green', () => {
+  const { r } = setup('echo hi\n', 'colour check')
+  assert.ok(r.stdout.includes('\u001b[1;32mecho hi\n'), 'command in green')
+  assert.ok(r.stdout.includes('\u001b[1;31mIf you do not agree, close this window.'), 'warning in red')
+  assert.ok(r.stdout.includes('\u001b[1;32m== finished with exit code 0'), 'success in green')
+  const bad = setup('exit 4\n')
+  assert.ok(bad.r.stdout.includes('\u001b[1;31m== finished with exit code 4'), 'failure in red')
 })
