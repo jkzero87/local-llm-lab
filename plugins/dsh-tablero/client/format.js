@@ -69,3 +69,60 @@ export function lineFor(tasks) {
   }
   return segs.join(" | ");
 }
+
+/** Same header render_table uses: SOURCE, REPO, STATUS, PCT, ELAPSED, ETA, RANGE, CALLS, STEP, TASK. */
+const TABLE_HEADER = ["SOURCE", "REPO", "STATUS", "PCT", "ELAPSED", "ETA", "RANGE", "CALLS", "STEP", "TASK"];
+
+/**
+ * Render the table rows for tablero/cli.py render_table: one [SOURCE, REPO,
+ * STATUS, PCT, ELAPSED, ETA, RANGE, CALLS, STEP, TASK] row per task, header first.
+ * Cell text is identical to render_table's rows (Python str(None) -> "None").
+ * @param {Array<object>|null|undefined} tasks - tasks, or null/[] for no rows.
+ * @returns {string[][]} rows ([] when there are no tasks).
+ */
+export function tableRows(tasks) {
+  if (tasks === null || tasks === undefined || tasks.length === 0) return [];
+  const rows = [TABLE_HEADER.slice()];
+  for (const t of tasks) {
+    const source = t == null ? undefined : t.source;
+    const repo = t == null ? undefined : t.repo;
+    const status = t == null ? undefined : t.status;
+    const pct = t == null ? undefined : t.pct;
+    const elapsed = t == null ? undefined : t.elapsed_s;
+    const eta = t == null ? undefined : t.eta_s;
+    const range = t == null ? undefined : t.eta_range;
+    const calls = t == null ? undefined : t.tool_calls;
+    const step = t == null ? undefined : t.step;
+    const stepsTotal = t == null ? undefined : t.steps_total;
+    const taskId = t == null ? undefined : t.task_id;
+    let etaStr;
+    if (eta === null || eta === undefined) {
+      etaStr = "-";
+    } else if (eta > 0) {
+      etaStr = `~${fmtDuration(eta)}`;
+    } else {
+      etaStr = fmtDuration(eta);
+    }
+    let rangeStr = "-";
+    if (range !== null && range !== undefined && range.length >= 2) {
+      rangeStr = `${fmtDuration(range[0])}-${fmtDuration(range[1])}`;
+    }
+    const callsStr = calls === null || calls === undefined ? "-" : String(calls);
+    const stepStr = step !== null && step !== undefined && stepsTotal !== null && stepsTotal !== undefined
+      ? `${step}/${stepsTotal}`
+      : "-";
+    rows.push([
+      field(source),
+      field(repo),
+      field(status),
+      pctStr(pct),
+      fmtDuration(elapsed),
+      etaStr,
+      rangeStr,
+      callsStr,
+      stepStr,
+      field(taskId),
+    ]);
+  }
+  return rows;
+}
