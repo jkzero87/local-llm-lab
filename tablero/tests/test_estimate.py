@@ -1,0 +1,75 @@
+import pytest
+
+from tablero.estimate import similar, stats, progress, eta, fits
+
+
+def done(task_id, dur, calls, repo="es-audit", read_only=False, steps=None, source="manos"):
+    return {"source": source, "task_id": task_id, "repo": repo, "read_only": read_only,
+            "steps_total": steps, "status": "done", "start_ts": 1000.0,
+            "end_ts": 1000.0 + dur, "tool_calls": calls}
+
+
+HIST = [
+    done("a", 100, 10, steps=4), done("b", 200, 20, steps=4), done("c", 300, 30, steps=4),
+    done("d", 50, 5), done("e", 60, 6, read_only=True), done("f", 400, 40, repo="jira-rag"),
+    {**done("g", 999, 99, steps=4), "status": "failed"},
+]
+
+
+def test_similar_exact_level():
+    found, level = similar(HIST, {"source": "manos", "repo": "es-audit", "read_only": False, "steps_total": 4})
+    assert level == "steps"
+    assert sorted(t["task_id"] for t in found) == ["a", "b", "c"]
+
+
+def test_similar_relaxes_steps_then_repo():
+    found, level = similar(HIST, {"source": "manos", "repo": "es-audit", "read_only": False, "steps_total": 6})
+    assert level == "repo"
+    assert sorted(t["task_id"] for t in found) == ["a", "b", "c", "d"]
+    found, level = similar(HIST, {"source": "manos", "repo": "jira-rag", "read_only": True, "steps_total": None})
+    assert level == "source"
+    assert len(found) == 6
+
+
+def test_similar_none():
+    found, level = similar(HIST, {"source": "claude-code", "repo": "x", "read_only": False, "steps_total": None})
+    assert (found, level) == ([], "none")
+
+
+def test_stats_nearest_rank():
+    st = stats([done("a", 100, 10), done("b", 200, 20), done("c", 300, 30), done("d", 400, 40)])
+    assert st == {"n": 4, "p25": 200.0, "p50": 300.0, "p75": 300.0, "calls_p50": 30}
+    assert stats([]) is None
+
+
+ST = {"n": 3, "p25": 100.0, "p50": 200.0, "p75": 300.0, "calls_p50": 20}
+
+
+def test_progress_with_steps():
+    task = {"status": "running", "steps_total": 4, "step": 2, "tool_calls": 3}
+    assert progress(task, elapsed=50, st=ST) == pytest.approx(0.25)
+    assert progress(task, elapsed=70, st=ST) == pytest.approx(0.35)
+    assert progress(task, elapsed=190, st=ST) == pytest.approx(0.25 + 0.9 / 4)
+    assert progress(task, elapsed=10, st=None) == pytest.approx(0.25)
+
+
+def test_progress_with_calls_and_unknown():
+    task = {"status": "running", "steps_total": None, "step": None, "tool_calls": 10}
+    assert progress(task, elapsed=10, st=ST) == pytest.approx(0.5)
+    assert progress({**task, "tool_calls": 50}, elapsed=10, st=ST) == pytest.approx(0.95)
+    assert progress(task, elapsed=10, st=None) is None
+    assert progress({**task, "status": "done"}, elapsed=10, st=None) == 1.0
+
+
+def test_eta():
+    assert eta(elapsed=20, pct=0.1, st=ST) == pytest.approx(180)
+    assert eta(elapsed=300, pct=0.1, st=ST) == 0
+    assert eta(elapsed=60, pct=0.5, st=ST) == pytest.approx(60)
+    assert eta(elapsed=20, pct=None, st=None) is None
+    assert eta(elapsed=20, pct=1.0, st=ST) == 0
+
+
+def test_fits():
+    assert fits(ST, available_s=300) is True
+    assert fits(ST, available_s=299) is False
+    assert fits(None, available_s=10) is None
