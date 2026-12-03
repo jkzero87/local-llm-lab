@@ -1,0 +1,144 @@
+import json
+import threading
+import time
+import urllib.error
+import urllib.request
+
+import pytest
+
+from tablero.server import make_server
+from tablero.store import Store
+
+
+class Clock:
+    def __init__(self, t):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+T0 = 1796250000.0  # 2026-12-02T19:00:00-05:00
+
+
+def iso(ts):
+    return time.strftime("%Y-%m-%dT%H:%M:%S-05:00", time.gmtime(ts - 5 * 3600))
+
+
+def ev(kind, seq, ts, **kw):
+    return {"v": 1, "ts": iso(ts), "source": "manos", "task_id": "live", "seq": seq, "kind": kind, **kw}
+
+
+@pytest.fixture
+def srv(tmp_path):
+    store = Store(tmp_path / "t.db")
+    for i, dur in enumerate([100, 200, 300]):
+        tid = f"h{i}"
+        store.ingest({"v": 1, "ts": iso(T0 - 5000 + i * 1000), "source": "manos", "task_id": tid, "seq": 1,
+                      "kind": "start", "repo": "es-audit", "read_only": False, "steps_total": 4})
+        store.ingest({"v": 1, "ts": iso(T0 - 5000 + i * 1000 + dur), "source": "manos", "task_id": tid, "seq": 2,
+                      "kind": "end", "status": "done", "tool_calls": 20})
+    clock = Clock(T0)
+    server = make_server(store, port=0, now=clock)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    yield base, clock
+    server.shutdown()
+    server.server_close()
+
+
+def get(url, timeout=5):
+    with urllib.request.urlopen(url, timeout=timeout) as r:
+        return r.status, json.loads(r.read())
+
+
+def post(url, body):
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+def test_binds_localhost_only(srv):
+    base, _ = srv
+    assert base.startswith("http://127.0.0.1:")
+
+
+def test_post_events_new_duplicate_invalid(srv):
+    base, _ = srv
+    assert post(base + "/events", ev("start", 1, T0, repo="es-audit", read_only=False, steps_total=4)) == (200, {"ok": True, "new": True})
+    assert post(base + "/events", ev("start", 1, T0)) == (200, {"ok": True, "new": False})
+    code, body = post(base + "/events", {"v": 9})
+    assert code == 400 and body["ok"] is False
+
+
+def test_task_view(srv):
+    base, clock = srv
+    post(base + "/events", ev("start", 1, T0, repo="es-audit", read_only=False, steps_total=4))
+    post(base + "/events", ev("progress", 2, T0 + 60, step=2, tool_calls=5))
+    clock.t = T0 + 70
+    code, v = get(base + "/tasks/manos/live")
+    assert code == 200
+    assert v["status"] == "running"
+    assert v["elapsed_s"] == pytest.approx(70)
+    assert v["similar_n"] == 3 and v["similar_level"] == "steps"
+    assert v["pct"] == pytest.approx(0.35)
+    assert v["eta_s"] == pytest.approx(70 * 0.65 / 0.35)
+    assert v["eta_range"] == [pytest.approx(130), pytest.approx(230)]
+
+
+def test_task_404_and_active_list(srv):
+    base, _ = srv
+    with pytest.raises(urllib.error.HTTPError) as e:
+        get(base + "/tasks/manos/nope")
+    assert e.value.code == 404
+    post(base + "/events", ev("start", 1, T0, repo="es-audit"))
+    _, body = get(base + "/tasks?active=1")
+    assert [t["task_id"] for t in body["tasks"]] == ["live"]
+    _, body = get(base + "/tasks")
+    assert len(body["tasks"]) == 4
+
+
+def test_estimate(srv):
+    base, _ = srv
+    _, e = get(base + "/estimate?source=manos&repo=es-audit&read_only=0&steps=4&available_s=250")
+    assert (e["n"], e["level"], e["p50"], e["p75"], e["calls_p50"], e["fits"]) == (3, "steps", 200.0, 300.0, 20, False)
+    _, e = get(base + "/estimate?source=dsh&repo=x&read_only=0")
+    assert (e["n"], e["level"], e["p50"], e["fits"]) == (0, "none", None, None)
+
+
+def test_wait_timeout_and_early_return(srv):
+    base, clock = srv
+    post(base + "/events", ev("start", 1, T0, repo="es-audit", read_only=False, steps_total=4))
+    t = time.time()
+    _, v = get(base + "/wait/manos/live?timeout=0.5")
+    assert v["reason"] == "timeout" and time.time() - t >= 0.4
+
+    def finish():
+        time.sleep(0.3)
+        post(base + "/events", ev("end", 2, T0 + 90, status="done"))
+    threading.Thread(target=finish).start()
+    t = time.time()
+    _, v = get(base + "/wait/manos/live?timeout=10")
+    assert v["reason"] == "status" and v["status"] == "done" and time.time() - t < 5
+
+
+def test_wait_timeout_is_capped(srv):
+    base, _ = srv
+    post(base + "/events", ev("start", 1, T0, repo="es-audit"))
+    from tablero import server as mod
+    assert mod.MAX_WAIT_S == 180
+
+
+def test_stream_first_message(srv):
+    base, _ = srv
+    post(base + "/events", ev("start", 1, T0, repo="es-audit"))
+    with urllib.request.urlopen(base + "/stream", timeout=5) as r:
+        assert r.headers["Content-Type"].startswith("text/event-stream")
+        line = r.readline().decode()
+        assert line.startswith("data: ")
+        snap = json.loads(line[len("data: "):])
+        assert [t["task_id"] for t in snap["tasks"]] == ["live"]

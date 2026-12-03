@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS events(
 class Store:
     def __init__(self, db_path):
         self.db_path = str(db_path)
-        self.conn = sqlite3.connect(self.db_path)
+        self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self.conn.execute(_SCHEMA_TASKS)
         self.conn.execute(_SCHEMA_EVENTS)
         self.conn.commit()
