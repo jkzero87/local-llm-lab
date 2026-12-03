@@ -1,0 +1,178 @@
+import json
+import re
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+
+SOURCES = {"manos", "dsh", "claude-code"}
+KINDS = {"start", "progress", "end"}
+STATUSES = {"running", "done", "failed", "stopped"}
+
+_SCHEMA_TASKS = """
+CREATE TABLE IF NOT EXISTS tasks(
+    source TEXT, task_id TEXT, repo TEXT, read_only INTEGER, model TEXT,
+    steps_total INTEGER, step INTEGER, tool_calls INTEGER, last_tool TEXT,
+    status TEXT, start_ts REAL, end_ts REAL, budget_s REAL,
+    PRIMARY KEY(source, task_id))
+"""
+_SCHEMA_EVENTS = """
+CREATE TABLE IF NOT EXISTS events(
+    source TEXT, task_id TEXT, seq INTEGER, ts REAL, body TEXT,
+    UNIQUE(source, task_id, seq))
+"""
+
+
+class Store:
+    def __init__(self, db_path):
+        self.db_path = str(db_path)
+        self.conn = sqlite3.connect(self.db_path)
+        self.conn.execute(_SCHEMA_TASKS)
+        self.conn.execute(_SCHEMA_EVENTS)
+        self.conn.commit()
+
+    def _row_to_dict(self, row):
+        if row is None:
+            return None
+        (source, task_id, repo, read_only, model, steps_total, step, tool_calls,
+         last_tool, status, start_ts, end_ts, budget_s) = row
+        return {
+            "source": source,
+            "task_id": task_id,
+            "repo": repo,
+            "read_only": None if read_only is None else bool(read_only),
+            "model": model,
+            "steps_total": steps_total,
+            "step": step,
+            "tool_calls": tool_calls,
+            "last_tool": last_tool,
+            "status": status,
+            "start_ts": start_ts,
+            "end_ts": end_ts,
+            "budget_s": budget_s,
+        }
+
+    def ingest(self, event):
+        if event.get("v") != 1:
+            raise ValueError("v must be 1")
+        source = event.get("source")
+        if source not in SOURCES:
+            raise ValueError("unknown source")
+        kind = event.get("kind")
+        if kind not in KINDS:
+            raise ValueError("unknown kind")
+        task_id = event.get("task_id")
+        if not (isinstance(task_id, str) and task_id):
+            raise ValueError("task_id must be a non-empty str")
+        seq = event.get("seq")
+        if type(seq) is not int:
+            raise ValueError("seq must be an int")
+        if "status" in event and event["status"] not in STATUSES:
+            raise ValueError("unknown status")
+
+        ts = datetime.fromisoformat(event["ts"]).timestamp()
+
+        cur = self.conn.execute(
+            "INSERT OR IGNORE INTO events(source, task_id, seq, ts, body) VALUES (?, ?, ?, ?, ?)",
+            (source, task_id, seq, ts, json.dumps(event)))
+        if cur.rowcount == 0:
+            self.conn.rollback()
+            return False
+
+        row = self.conn.execute(
+            "SELECT source, task_id, repo, read_only, model, steps_total, step, "
+            "tool_calls, last_tool, status, start_ts, end_ts, budget_s "
+            "FROM tasks WHERE source=? AND task_id=?",
+            (source, task_id)).fetchone()
+
+        if row is None:
+            self.conn.execute(
+                "INSERT INTO tasks(source, task_id, status, start_ts) VALUES (?, ?, 'running', ?)",
+                (source, task_id, ts))
+            row = self.conn.execute(
+                "SELECT source, task_id, repo, read_only, model, steps_total, step, "
+                "tool_calls, last_tool, status, start_ts, end_ts, budget_s "
+                "FROM tasks WHERE source=? AND task_id=?",
+                (source, task_id)).fetchone()
+
+        fields = {}
+        for key in ("repo", "model", "steps_total", "tool_calls", "last_tool", "budget_s"):
+            if key in event:
+                fields[key] = event[key]
+        if "read_only" in event:
+            fields["read_only"] = 1 if event["read_only"] else 0
+        if "step" in event:
+            old_step = row[6]
+            fields["step"] = max(old_step or 0, event["step"])
+
+        if kind == "start":
+            fields["start_ts"] = ts
+            fields["status"] = "running"
+        elif kind == "end":
+            fields["end_ts"] = ts
+            fields["status"] = event.get("status", "done")
+
+        if fields:
+            sets = ", ".join(f"{k}=?" for k in fields)
+            self.conn.execute(
+                f"UPDATE tasks SET {sets} WHERE source=? AND task_id=?",
+                (*fields.values(), source, task_id))
+
+        self.conn.commit()
+        return True
+
+    def task(self, source, task_id):
+        row = self.conn.execute(
+            "SELECT source, task_id, repo, read_only, model, steps_total, step, "
+            "tool_calls, last_tool, status, start_ts, end_ts, budget_s "
+            "FROM tasks WHERE source=? AND task_id=?",
+            (source, task_id)).fetchone()
+        return self._row_to_dict(row)
+
+    def tasks(self, active=False):
+        if active:
+            rows = self.conn.execute(
+                "SELECT source, task_id, repo, read_only, model, steps_total, step, "
+                "tool_calls, last_tool, status, start_ts, end_ts, budget_s "
+                "FROM tasks WHERE status='running' ORDER BY start_ts").fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT source, task_id, repo, read_only, model, steps_total, step, "
+                "tool_calls, last_tool, status, start_ts, end_ts, budget_s "
+                "FROM tasks ORDER BY start_ts").fetchall()
+        return [self._row_to_dict(r) for r in rows]
+
+    def backfill_manos(self, runs_dir):
+        runs_dir = Path(runs_dir)
+        count = 0
+        for meta_path in sorted(runs_dir.glob("*/meta.json")):
+            try:
+                meta = json.loads(meta_path.read_text())
+            except Exception:
+                continue
+            steps_total = None
+            prompt_path = meta_path.parent / "prompt.txt"
+            if prompt_path.exists():
+                matches = re.findall(r"STEP\s+\d+\s*/\s*(\d+)", prompt_path.read_text())
+                if matches:
+                    steps_total = max(int(m) for m in matches)
+            read_only = meta.get("read_only")
+            self.conn.execute(
+                "INSERT OR REPLACE INTO tasks(source, task_id, repo, read_only, model,"
+                " steps_total, step, tool_calls, last_tool, status, start_ts, end_ts, budget_s)"
+                " VALUES ('manos', ?, ?, ?, NULL, ?, NULL, ?, NULL, ?, ?, ?, NULL)",
+                (meta["task_id"], Path(meta["repo"]).name,
+                 None if read_only is None else (1 if read_only else 0),
+                 steps_total, meta.get("tool_calls"), meta.get("status"),
+                 meta.get("start_ts"), meta.get("end_ts")))
+            count += 1
+        self.conn.commit()
+        return count
+
+    def close(self):
+        self.conn.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()

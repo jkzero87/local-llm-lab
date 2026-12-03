@@ -1,0 +1,96 @@
+import json
+
+import pytest
+
+from tablero.store import Store
+
+
+def ev(k, seq, **kw):
+    base = {"v": 1, "ts": "2026-12-02T19:00:00-05:00", "source": "manos",
+            "task_id": "t1", "seq": seq, "kind": k}
+    base.update(kw)
+    return base
+
+
+def test_lifecycle(tmp_path):
+    s = Store(tmp_path / "t.db")
+    assert s.ingest(ev("start", 1, repo="es-audit", read_only=False, steps_total=4, budget_s=3600))
+    assert s.ingest(ev("progress", 2, step=2, tool_calls=7, last_tool="bash"))
+    assert s.ingest(ev("progress", 3, step=1, tool_calls=9))
+    t = s.task("manos", "t1")
+    assert t["status"] == "running"
+    assert t["step"] == 2
+    assert t["tool_calls"] == 9
+    assert t["steps_total"] == 4
+    assert t["last_tool"] == "bash"
+    assert t["budget_s"] == 3600
+    assert s.ingest(ev("end", 4, ts="2026-12-02T19:03:00-05:00", status="done", tool_calls=12))
+    t = s.task("manos", "t1")
+    assert t["status"] == "done"
+    assert t["tool_calls"] == 12
+    assert t["end_ts"] - t["start_ts"] == 180
+
+
+def test_progress_without_start_creates_task(tmp_path):
+    s = Store(tmp_path / "t.db")
+    assert s.ingest(ev("progress", 5, tool_calls=4))
+    t = s.task("manos", "t1")
+    assert t["status"] == "running"
+    assert t["tool_calls"] == 4
+
+
+def test_duplicate_seq_ignored(tmp_path):
+    s = Store(tmp_path / "t.db")
+    s.ingest(ev("start", 1, repo="a"))
+    assert s.ingest(ev("progress", 2, tool_calls=3))
+    assert not s.ingest(ev("progress", 2, tool_calls=99))
+    assert s.task("manos", "t1")["tool_calls"] == 3
+
+
+@pytest.mark.parametrize("bad", [
+    {"source": "x"}, {"kind": "boom"}, {"v": 2}, {"task_id": ""}, {"seq": "1"},
+    {"kind": "end", "status": "weird"},
+])
+def test_invalid_event(tmp_path, bad):
+    s = Store(tmp_path / "t.db")
+    with pytest.raises(ValueError):
+        s.ingest({**ev("start", 1), **bad})
+
+
+def test_active_filter(tmp_path):
+    s = Store(tmp_path / "t.db")
+    s.ingest(ev("start", 1))
+    s.ingest(ev("start", 1, task_id="t2"))
+    s.ingest(ev("end", 2, task_id="t2", status="failed"))
+    assert [t["task_id"] for t in s.tasks(active=True)] == ["t1"]
+    assert len(s.tasks()) == 2
+
+
+def _run(runs, tid, meta, prompt=None):
+    d = runs / tid
+    d.mkdir(parents=True)
+    (d / "meta.json").write_text(meta if isinstance(meta, str) else json.dumps(meta))
+    if prompt is not None:
+        (d / "prompt.txt").write_text(prompt)
+
+
+def test_backfill_manos(tmp_path):
+    runs = tmp_path / "runs"
+    _run(runs, "r1", {"task_id": "r1", "repo": "/home/x/es-audit", "read_only": False,
+                      "start_ts": 100.0, "end_ts": 160.0, "status": "done", "tool_calls": 8},
+         "Before each step print STEP k/3\nSTEP 1/3")
+    _run(runs, "r2", {"task_id": "r2", "repo": "/home/x/jira-rag", "read_only": True,
+                      "start_ts": 200.0, "status": "running", "tool_calls": 2})
+    _run(runs, "r3", "{not json")
+    s = Store(tmp_path / "t.db")
+    assert s.backfill_manos(runs) == 2
+    assert s.backfill_manos(runs) == 2
+    assert len(s.tasks()) == 2
+    r1 = s.task("manos", "r1")
+    assert (r1["repo"], r1["read_only"], r1["steps_total"], r1["status"]) == ("es-audit", False, 3, "done")
+    assert r1["end_ts"] - r1["start_ts"] == 60
+    assert r1["tool_calls"] == 8
+    r2 = s.task("manos", "r2")
+    assert r2["steps_total"] is None
+    assert r2["end_ts"] is None
+    assert r2["read_only"] is True
