@@ -24,6 +24,8 @@ Layers: BASE = `~/.dsh/AGENTS.md` (every model). INKLING = desktop suffix of pre
 | B14 | BASE | Large files/outputs: grep, sed -n, head, tail; never more than ~200 lines into the conversation. | global rules 3, 17, 22 (pre-2026-12-01) | active |
 | B15 | BASE | User sees only the final reply: copy shown output exactly or give path + lines; never claim it was shown; cut tool results are re-run, never rebuilt (NOT SEEN). | preset rules 16, 17 (7474a37, 2026-12-01, Inkling) | active |
 | B16 | BASE | Report with the task's step numbers, one line per step with proof; never mark prepared or verified work as done. | preset rule 18 (7474a37, 2026-12-01, Inkling); es-reasoning-finetune "Cómo informar" | active |
+| B17 | BASE | Before each step of a numbered task, print `STEP k/N` (the tablero monitor reads it for progress). | tablero build (2026-12-02, Inkling via manos) | active |
+| B18 | BASE | A test given by the task is fixed by changing the code, never the test, unless the task says the test is yours to write. | tablero build (2026-12-02, Inkling via manos) | active |
 | I1 | INKLING | Before trusting a count or search over a log, check whether your own commands or the task text can match; filter to the record type before counting. | preset rule 19 (7474a37, 2026-12-01, Inkling, self-matching count); session id not recorded | active |
 | W1 | 27B | Answers from web_search/web_fetch: every number, date, name from tool output; own knowledge marked (sin fuente); say what was not covered. | a93bfac (2026-10-13); failure not recorded | active |
 | W2 | 27B | Do not use tools or write files the task excluded; if allowed tools cannot do it, stop and say so. | 5f3af68 (2026-10-13); failure not recorded | active |
