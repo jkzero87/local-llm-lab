@@ -6,7 +6,8 @@ and returns the pipeline to run, or raises `CheckRejected` with the reason.
 
 Rules:
 - the repository must be one of `allowed_repos` (after resolving symlinks);
-- programs: git (status, diff, log, show), grep, rg, head, tail, wc, ls, cat, find;
+- programs: git (status, diff, log, show), grep, rg, head, tail, wc, ls, cat, find,
+  curl (GET to the local tablero only: http://127.0.0.1:8097/tasks... or /estimate...);
 - `|` may join allowed programs; `;`, `&&`, `||`, `&`, redirection, `(` `)` and
   newlines are rejected;
 - path arguments must stay inside the repository; secret-looking names
@@ -24,13 +25,14 @@ from __future__ import annotations
 import fnmatch
 import glob
 import os
+import re
 import shlex
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-PROGRAMS = {"git", "grep", "rg", "head", "tail", "wc", "ls", "cat", "find"}
+PROGRAMS = {"git", "grep", "rg", "head", "tail", "wc", "ls", "cat", "find", "curl"}
 GIT_SUBCOMMANDS = {"status", "diff", "log", "show"}
 PUNCTUATION = set("();<>|&")
 
@@ -46,6 +48,11 @@ FORBIDDEN_FLAGS = {
 SECRET_PATTERNS = (".env*", "*key*", "*secret*", "*token*", "*.pem", "credentials*", "id_rsa*", "id_ed25519*")
 FIND_GLOBAL_OPTIONS = {"-maxdepth": 1, "-mindepth": 1, "-depth": 0, "-xdev": 0, "-mount": 0, "-ignore_readdir_race": 0, "-noleaf": 0}
 FIND_ACTIONS = {"-print", "-print0", "-printf", "-ls", "-quit", "-prune"}
+# curl reads only the local tablero service: GET, http, 127.0.0.1:8097, /tasks... or /estimate...
+TABLERO_PREFIX = "http://127.0.0.1:8097/"
+CURL_FLAGS = {"-s", "-S", "-sS", "--silent", "--show-error"}
+CURL_PATH = re.compile(r"^(tasks|estimate)(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*(\?[A-Za-z0-9._=&%-]*)?$")
+CURL_HARDENED = ["curl", "--silent", "--show-error", "--max-time", "10", "--proto", "=http"]
 
 
 def is_secret_name(name: str) -> bool:
@@ -146,10 +153,23 @@ def _expand(repo: Path, raw: str) -> list[str]:
     return matches or [value]
 
 
+def _check_curl(argv: list[str]) -> None:
+    flags = [a for a in argv[1:] if a.startswith("-")]
+    urls = [a for a in argv[1:] if not a.startswith("-")]
+    if any(f not in CURL_FLAGS for f in flags) or len(urls) != 1:
+        raise CheckRejected("curl takes only -s/-S and exactly one URL")
+    url = urls[0]
+    if not url.startswith(TABLERO_PREFIX) or not CURL_PATH.match(url[len(TABLERO_PREFIX):]):
+        raise CheckRejected(f"curl may only GET {TABLERO_PREFIX}tasks... or {TABLERO_PREFIX}estimate...")
+
+
 def _check_segment(repo: Path, argv: list[str]) -> None:
     program = argv[0]
     if "/" in program or program not in PROGRAMS:
         raise CheckRejected(f"program {program!r} is not allowed; allowed: {sorted(PROGRAMS)}")
+    if program == "curl":
+        _check_curl(argv)
+        return
     if program == "git":
         if len(argv) < 2 or argv[1] not in GIT_SUBCOMMANDS:
             sub = argv[1] if len(argv) > 1 else "(none)"
@@ -170,6 +190,8 @@ def _check_segment(repo: Path, argv: list[str]) -> None:
 def _harden(argv: list[str]) -> list[str]:
     """Add the secret exclusions to a validated grep, rg or find invocation."""
     program = argv[0]
+    if program == "curl":
+        return [*CURL_HARDENED, next(a for a in argv[1:] if not a.startswith("-"))]
     if program == "grep":
         excludes = []
         for pattern in SECRET_PATTERNS:
@@ -243,7 +265,9 @@ def validate(repo: str, command: str, allowed_repos: list[str]) -> Validated:
         pipeline[-1].extend(_expand(repo_path, token))
     if not pipeline[-1]:
         raise CheckRejected("empty pipeline segment")
-    for segment in pipeline:
+    for index, segment in enumerate(pipeline):
+        if index > 0 and segment[0] == "curl":
+            raise CheckRejected("curl may only be the first command of a pipeline")
         _check_segment(repo_path, segment)
     return Validated(repo_path, [_harden(segment) for segment in pipeline], command.strip())
 

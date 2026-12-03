@@ -232,7 +232,8 @@ def task_stop(task_id: str) -> dict:
 def check(repo: str, command: str) -> str:
     """Run one read-only command in a repo from allowed_repos or read_only_repos to verify a task's result.
 
-    Allowed programs: git (status, diff, log, show), grep, rg, head, tail, wc, ls, cat, find
+    Allowed programs: git (status, diff, log, show), grep, rg, head, tail, wc, ls, cat, find,
+    curl (GET http://127.0.0.1:8097/tasks... or /estimate... only; quote URLs that contain &)
     (no -delete/-exec). `|` may join allowed programs; no ;, &&, redirection or subshells.
     No shell: unquoted globs are expanded inside the repo; paths must stay inside it.
     Secret-looking files (.env*, *key*, *secret*, *token*, *.pem, credentials*) are refused,
