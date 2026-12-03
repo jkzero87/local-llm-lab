@@ -98,6 +98,18 @@ test("interrupted turn ends as stopped, error turn ends as failed, unknown ends 
   assert.equal(events[5].status, "done");
 });
 
+test("blocked turn ends as stopped, max-tokens turn ends as failed", () => {
+  const { events, reporter } = setup();
+  const s = session();
+  reporter.onSessionEvent(s, { type: "turn/start", data: { turn: 1 } });
+  reporter.onSessionEvent(s, { type: "turn/end", data: { turn: 1, reason: { kind: "blocked" } } });
+  reporter.onSessionEvent(s, { type: "turn/start", data: { turn: 2 } });
+  reporter.onSessionEvent(s, { type: "turn/end", data: { turn: 2, reason: { kind: "max-tokens" } } });
+
+  assert.equal(events[1].status, "stopped");
+  assert.equal(events[3].status, "failed");
+});
+
 test("unrelated event types post nothing", () => {
   const { events, reporter } = setup();
   const s = session();

@@ -15,8 +15,10 @@ function statusFor(reason) {
   switch (reason?.kind) {
     case "completed": return "done";
     case "aborted":
-    case "interrupted": return "stopped";
-    case "error": return "failed";
+    case "interrupted":
+    case "blocked": return "stopped";
+    case "error":
+    case "max-tokens": return "failed";
     default: return "done";
   }
 }
