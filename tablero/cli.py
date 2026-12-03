@@ -162,10 +162,19 @@ def _read_complete_lines(state, path):
 
 
 def follow(log, name=None, repo=None, url=DEFAULT_URL, poll=2.0, post=post_event,
-            sleep=time.sleep, clock=time.time):
+            sleep=time.sleep, clock=time.time, max_polls=None):
     """Follow a long job's log and emit start/progress/end events to the tablero service.
 
-    Returns 0 once the log carries an end line (or it is interrupted).
+    Returns 0 once the log carries an end line (in the live tail) or it is interrupted.
+
+    The backlog (the lines already in the file when follow starts) is always fed to
+    the tracker without sending events: a log that holds several runs appended one
+    after another ends with an end line for an earlier run, so that line must not
+    decide the outcome. Once the backlog is consumed, if the tracker reports
+    done/stopped an end event is sent (after the start and the last progress) and 0
+    is returned; otherwise the start and the last progress are sent and following
+    continues live. max_polls, when set, stops the live loop after that many polls
+    (used by tests; default None = never stop).
     """
     path = Path(log)
     name = name or path.stem
@@ -217,10 +226,14 @@ def follow(log, name=None, repo=None, url=DEFAULT_URL, poll=2.0, post=post_event
             if st["task_id"] is None:
                 st["task_id"] = f"{name}-{ev['ts'].strftime('%Y%m%d-%H%M%S')}"
             tracker.feed(ev)
+            if catching_up:
+                # backlog: never send events, never exit on end lines. Remember the
+                # last progress to send once the backlog is consumed.
+                if ev["kind"] != "end":
+                    pending_progress = progress_fields()
+                st["last_done"] = tracker.done
+                continue
             if ev["kind"] == "end":
-                if catching_up and pending_progress is not None:
-                    send("progress", **pending_progress)
-                    pending_progress = None
                 send("end", status=ev["status"])
                 st["ended"] = True
                 return True
@@ -230,12 +243,8 @@ def follow(log, name=None, repo=None, url=DEFAULT_URL, poll=2.0, post=post_event
                     st["start_sent"] = True
                 else:
                     # a new run: progress event with the new numbers, same task_id
-                    fields = progress_fields()
-                    if catching_up:
-                        pending_progress = fields
-                    else:
-                        send("progress", **fields)
-                        st["last_progress_at"] = clock()
+                    send("progress", **progress_fields())
+                    st["last_progress_at"] = clock()
                 st["last_done"] = tracker.done
                 continue
             # progress line
@@ -243,22 +252,12 @@ def follow(log, name=None, repo=None, url=DEFAULT_URL, poll=2.0, post=post_event
                 send("start", **start_fields())
                 st["start_sent"] = True
             if tracker.done != st["last_done"]:
-                fields = progress_fields()
-                if catching_up:
-                    pending_progress = fields
-                else:
-                    now = clock()
-                    if st["last_progress_at"] is None or now - st["last_progress_at"] >= 5.0:
-                        send("progress", **fields)
-                        st["last_progress_at"] = now
+                now = clock()
+                if st["last_progress_at"] is None or now - st["last_progress_at"] >= 5.0:
+                    send("progress", **progress_fields())
+                    st["last_progress_at"] = now
             st["last_done"] = tracker.done
         return False
-
-    def flush_pending_backlog_progress():
-        nonlocal pending_progress
-        if pending_progress is not None:
-            send("progress", **pending_progress)
-            pending_progress = None
 
     try:
         # catch-up: read everything available, never sleep
@@ -266,11 +265,26 @@ def follow(log, name=None, repo=None, url=DEFAULT_URL, poll=2.0, post=post_event
             lines = _read_complete_lines(st, path)
             if not lines:
                 break
-            if handle(lines, True):
+            handle(lines, True)
+        # backlog consumed: decide what the job looks like now
+        if st["task_id"] is not None:
+            send("start", **start_fields())
+            st["start_sent"] = True
+            if pending_progress is not None:
+                send("progress", **pending_progress)
+                pending_progress = None
+            st["last_done"] = tracker.done
+            if tracker.status in ("done", "stopped"):
+                send("end", status=tracker.status)
+                st["ended"] = True
                 return 0
-        flush_pending_backlog_progress()
+        # live tail
+        polls = 0
         while not st["ended"]:
             sleep(poll)
+            polls += 1
+            if max_polls is not None and polls >= max_polls:
+                return 0
             lines = _read_complete_lines(st, path)
             if not lines:
                 continue
