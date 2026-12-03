@@ -1,0 +1,4 @@
+# dsh-root-terminal — run_as_root: sudo through a desktop terminal window
+- insert:
+    - id: root-terminal
+      name: dsh-root-terminal
