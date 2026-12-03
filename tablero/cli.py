@@ -3,6 +3,31 @@ import json
 import sys
 import time
 import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+from tablero.follow import parse_line, Tracker
+
+DEFAULT_URL = "http://127.0.0.1:8097"
+
+
+def post_event(url, event, timeout=1.0):
+    """POST the event as JSON to url/events; True on HTTP 200, False on any error."""
+    try:
+        data = json.dumps(event).encode("utf-8")
+        req = urllib.request.Request(
+            url.rstrip("/") + "/events",
+            data=data,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", None)
+            if status is None:
+                status = resp.getcode()
+            return int(status) == 200
+    except Exception:
+        return False
 
 
 def fmt_duration(x):
@@ -112,15 +137,172 @@ def render_stats(sources):
         for src, st in sources.items())
 
 
+
+def _read_complete_lines(state, path):
+    """Read new bytes from the log; return only complete lines (newline-terminated).
+
+    A trailing partial line is kept in state["pending"] and parsed once it is complete.
+    """
+    with open(path, "rb") as f:
+        f.seek(state["pos"])
+        chunk = f.read()
+    state["pos"] += len(chunk)
+    if not chunk:
+        return []
+    buf = state["pending"] + chunk.decode("utf-8", "replace")
+    if buf.endswith("\n"):
+        complete, state["pending"] = buf, ""
+    else:
+        nl = buf.rfind("\n")
+        if nl == -1:
+            state["pending"] = buf
+            return []
+        complete, state["pending"] = buf[:nl + 1], buf[nl + 1:]
+    return [line for line in complete.splitlines() if line.strip()]
+
+
+def follow(log, name=None, repo=None, url=DEFAULT_URL, poll=2.0, post=post_event,
+            sleep=time.sleep, clock=time.time):
+    """Follow a long job's log and emit start/progress/end events to the tablero service.
+
+    Returns 0 once the log carries an end line (or it is interrupted).
+    """
+    path = Path(log)
+    name = name or path.stem
+    tracker = Tracker()
+    st = {"pos": 0, "pending": "", "seq": 0, "start_sent": False, "task_id": None,
+          "last_progress_at": None, "last_done": None, "ended": False}
+    pending_progress = None  # last progress of the backlog, sent once the backlog is done
+
+    def send(kind, **fields):
+        st["seq"] += 1
+        fields = {k: v for k, v in fields.items() if v is not None}
+        event = {"v": 1,
+                 "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
+                 "source": "job",
+                 "task_id": st["task_id"],
+                 "seq": st["seq"],
+                 "kind": kind,
+                 **fields}
+        post(url, event)
+
+    def iso_stop():
+        return tracker.stop_at.isoformat(timespec="seconds") if tracker.stop_at else None
+
+    def start_fields():
+        fields = {"steps_total": tracker.total}
+        if repo:
+            fields["repo"] = repo
+        if tracker.stop_at is not None:
+            fields["stop_at"] = iso_stop()
+        return fields
+
+    def progress_fields():
+        view = tracker.view()
+        fields = {"step": tracker.done, "steps_total": tracker.total}
+        if view.get("eta_s") is not None:
+            fields["eta_s"] = view["eta_s"]
+        if view.get("pct_at_stop") is not None:
+            fields["pct_at_stop"] = view["pct_at_stop"]
+        if tracker.stop_at is not None:
+            fields["stop_at"] = iso_stop()
+        return fields
+
+    def handle(lines, catching_up):
+        nonlocal pending_progress
+        for line in lines:
+            ev = parse_line(line)
+            if ev is None:
+                continue
+            if st["task_id"] is None:
+                st["task_id"] = f"{name}-{ev['ts'].strftime('%Y%m%d-%H%M%S')}"
+            tracker.feed(ev)
+            if ev["kind"] == "end":
+                if catching_up and pending_progress is not None:
+                    send("progress", **pending_progress)
+                    pending_progress = None
+                send("end", status=ev["status"])
+                st["ended"] = True
+                return True
+            if ev["kind"] == "start":
+                if not st["start_sent"]:
+                    send("start", **start_fields())
+                    st["start_sent"] = True
+                else:
+                    # a new run: progress event with the new numbers, same task_id
+                    fields = progress_fields()
+                    if catching_up:
+                        pending_progress = fields
+                    else:
+                        send("progress", **fields)
+                        st["last_progress_at"] = clock()
+                st["last_done"] = tracker.done
+                continue
+            # progress line
+            if not st["start_sent"]:
+                send("start", **start_fields())
+                st["start_sent"] = True
+            if tracker.done != st["last_done"]:
+                fields = progress_fields()
+                if catching_up:
+                    pending_progress = fields
+                else:
+                    now = clock()
+                    if st["last_progress_at"] is None or now - st["last_progress_at"] >= 5.0:
+                        send("progress", **fields)
+                        st["last_progress_at"] = now
+            st["last_done"] = tracker.done
+        return False
+
+    def flush_pending_backlog_progress():
+        nonlocal pending_progress
+        if pending_progress is not None:
+            send("progress", **pending_progress)
+            pending_progress = None
+
+    try:
+        # catch-up: read everything available, never sleep
+        while True:
+            lines = _read_complete_lines(st, path)
+            if not lines:
+                break
+            if handle(lines, True):
+                return 0
+        flush_pending_backlog_progress()
+        while not st["ended"]:
+            sleep(poll)
+            lines = _read_complete_lines(st, path)
+            if not lines:
+                continue
+            handle(lines, False)
+        return 0
+    except KeyboardInterrupt:
+        return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="tablero cli")
-    parser.add_argument("--url", default="http://127.0.0.1:8097")
+    parser.add_argument("--url", default=DEFAULT_URL)
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("line", help="print one-line status")
     w = sub.add_parser("watch", help="refresh table until Ctrl-C")
     w.add_argument("--interval", type=float, default=2)
     sub.add_parser("stats", help="print calibration stats per source")
+    f = sub.add_parser("follow", help="follow a long-job log and emit progress events")
+    f.add_argument("log", help="the log file to follow")
+    f.add_argument("--name", default=None, help="task name (default: the log file name without extension)")
+    f.add_argument("--repo", default=None, help="repo to send in the start event")
+    f.add_argument("--url", default=argparse.SUPPRESS, help="tablero URL (default: " + DEFAULT_URL + ")")
+    f.add_argument("--poll", type=float, default=2.0, help="seconds between polls for new lines (default: 2)")
     args = parser.parse_args(argv)
+
+    if args.cmd == "follow":
+        try:
+            return follow(args.log, name=args.name, repo=args.repo,
+                         url=args.url, poll=args.poll)
+        except OSError as e:
+            print(f"tablero: {e}", file=sys.stderr)
+            return 2
 
     if args.cmd == "stats":
         data = fetch(args.url, "/stats")
@@ -153,4 +335,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

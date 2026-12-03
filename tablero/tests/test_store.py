@@ -240,3 +240,38 @@ def test_backfill_prompt_chars_from_prompt_txt(tmp_path):
     s = Store(tmp_path / "t.db")
     s.backfill_manos(runs)
     assert s.task("manos", "r1")["prompt_chars"] == 50
+
+
+def test_ingest_hint_stop_at_and_pct_at_stop(tmp_path):
+    s = Store(tmp_path / "t.db")
+    s.ingest(ev("start", 1, repo="a", steps_total=250))
+    assert s.ingest(ev("progress", 2, ts="2026-12-02T19:01:00-05:00", step=37, eta_s=600,
+                       stop_at="2026-12-02T20:30:00-05:00", pct_at_stop=0.2))
+    t = s.task("manos", "t1")
+    assert t["hint_eta_s"] == 600
+    assert t["hint_ts"] == datetime.fromisoformat("2026-12-02T19:01:00-05:00").timestamp()
+    assert t["stop_at_ts"] == datetime.fromisoformat("2026-12-02T20:30:00-05:00").timestamp()
+    assert t["pct_at_stop"] == 0.2
+
+
+def test_ingest_null_pct_at_stop_and_eta_overwrite(tmp_path):
+    s = Store(tmp_path / "t.db")
+    T = _T()
+    s.ingest(ev("start", 1, repo="a", steps_total=250))
+    s.ingest(ev("progress", 2, ts=_iso(T + 100), step=37, eta_s=600, pct_at_stop=0.4))
+    s.ingest(ev("progress", 3, ts=_iso(T + 200), step=37, eta_s=300, pct_at_stop=None))
+    t = s.task("manos", "t1")
+    assert t["hint_eta_s"] == 300
+    assert t["hint_ts"] == T + 200
+    assert t["pct_at_stop"] is None
+
+
+def test_store_dict_includes_new_fields(tmp_path):
+    s = Store(tmp_path / "t.db")
+    s.ingest(ev("start", 1, repo="a"))
+    s.ingest(ev("progress", 2, step=2))
+    t = s.task("manos", "t1")
+    assert t["hint_eta_s"] is None
+    assert t["hint_ts"] is None
+    assert t["stop_at_ts"] is None
+    assert t["pct_at_stop"] is None
