@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import tomllib
 import urllib.error
 import urllib.request
@@ -21,8 +22,9 @@ sys.path.insert(0, str(MANOS_DIR))
 
 from mcp.server.mcpserver import MCPServer  # noqa: E402
 
-from checker import CheckRejected, run_check, validate  # noqa: E402
+from checker import CheckRejected, resolve_repo, run_check, validate  # noqa: E402
 from tasks import TaskError, TaskManager  # noqa: E402
+from tablero_emit import estimate_for, fit_warning, prompt_steps, wait_view  # noqa: E402
 
 
 CONFIG_PATH = MANOS_DIR / "config.toml"
@@ -82,10 +84,10 @@ mcp = MCPServer(
     name="manos",
     instructions=(
         "manos hands coding tasks to Juan's local agent (dsh + Inkling 2 Mini on Basalt) and lets you verify the result. "
-        "Flow: stack_status -> task_start(repo, prompt) -> poll task_status every 30-60 s -> task_report -> verify with check. "
+        "Flow: stack_status -> task_start(repo, prompt) -> task_wait (blocks up to ~150 s, returns status, percent and ETA; repeat while running) -> task_report -> verify with check. "
         "Only one task runs at a time. Repos must be in allowed_repos or read_only_repos; in a read-only repo the "
         "agent can read and run commands but cannot write files. The local model is small: give one concrete, "
-        "self-contained task per prompt with explicit file paths and a clear stop condition."
+        "self-contained task per prompt with explicit file paths and a clear stop condition. task_start refuses a task whose estimated p75 duration exceeds the available time; split it, pass available_min, or retry with force=true."
     ),
 )
 
@@ -125,18 +127,43 @@ def stack_status() -> dict:
 
 
 @mcp.tool()
-def task_start(repo: str, prompt: str) -> dict:
+def task_start(repo: str, prompt: str, available_min: float | None = None, force: bool = False) -> dict:
     """Start one dsh agent task in an allowed repo and return its task_id at once.
 
     repo: absolute path, ~ path, or bare name of a repo in allowed_repos or read_only_repos.
     A repo in read_only_repos runs with dsh's read-only permission preset: reads and commands work, writes are refused.
     prompt: the full task for the local agent. Refused while another task runs.
+    available_min: time you can give this task (default and cap: task_timeout_min).
+    If tablero estimates (p75 of similar past tasks) that it will not fit, the task is NOT started
+    and a warning is returned; force=true starts it anyway.
     """
     reload_config()
+    estimate = warning = None
+    tablero = CONFIG.get("tablero") or {}
+    if tablero.get("url"):
+        try:
+            repo_path = resolve_repo(repo, [*CONFIG["allowed_repos"], *CONFIG["read_only_repos"]])
+        except CheckRejected:
+            repo_path = None
+        if repo_path is not None:
+            available_s = float(CONFIG["task_timeout_min"]) * 60
+            if available_min is not None:
+                available_s = min(available_s, float(available_min) * 60)
+            read_only = repo_path in TASKS._read_only_paths()
+            estimate = estimate_for(tablero["url"], repo_path.name, read_only, prompt_steps(prompt), available_s)
+            warning = fit_warning(estimate, available_s)
+            if warning and not force:
+                return _warn({"started": False, "warning": warning, "estimate": estimate,
+                              "hint": "split the task, pass available_min, or call again with force=true"})
     try:
-        return _warn(TASKS.start(repo, prompt))
+        result = TASKS.start(repo, prompt)
     except TaskError as error:
         return _warn({"error": str(error), **_repos()})
+    if estimate is not None:
+        result["estimate"] = estimate
+    if warning:
+        result["warning"] = warning
+    return _warn(result)
 
 
 @mcp.tool()
@@ -147,6 +174,35 @@ def task_status(task_id: str) -> dict:
         return _warn(TASKS.status(task_id))
     except TaskError as error:
         return _warn({"error": str(error)})
+
+
+@mcp.tool()
+def task_wait(task_id: str, timeout_s: float = 150) -> dict:
+    """Block until the task changes status, advances 10 points, or timeout_s passes (max 180 s).
+
+    Returns status, pct (0-1), eta_s, eta_range, elapsed_s, tool_calls, step, steps_total, reason
+    and source ("tablero", or "manos" when tablero is unreachable). Use it instead of polling task_status.
+    """
+    reload_config()
+    timeout_s = max(1.0, min(float(timeout_s), 180.0))
+    url = (CONFIG.get("tablero") or {}).get("url")
+    if url:
+        view = wait_view(url, task_id, timeout_s)
+        if view is not None:
+            keys = ("status", "pct", "eta_s", "eta_range", "elapsed_s", "tool_calls", "step", "steps_total", "reason")
+            return _warn({"task_id": task_id, **{k: view.get(k) for k in keys}, "source": "tablero"})
+    deadline = time.time() + timeout_s
+    while True:
+        try:
+            status = TASKS.status(task_id)
+        except TaskError as error:
+            return _warn({"error": str(error)})
+        if status["status"] != "running":
+            return _warn({**status, "reason": "status", "source": "manos"})
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            return _warn({**status, "reason": "timeout", "source": "manos"})
+        time.sleep(min(5.0, remaining))
 
 
 @mcp.tool()

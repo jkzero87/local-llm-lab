@@ -7,6 +7,7 @@ running/stopping.
 """
 
 import json
+import urllib.parse
 import re
 import time
 from datetime import datetime
@@ -150,3 +151,39 @@ class Pulse:
                 self._send("progress", **fields)
             self.prev_current = current
             self.sleep(self.interval)
+
+
+def tablero_get(url, path, timeout=1.0):
+    """GET url.rstrip("/") + path; return the parsed JSON on HTTP 200, None otherwise."""
+    try:
+        req = request.Request(url.rstrip("/") + path)
+        with request.urlopen(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", None)
+            if status is None:
+                status = resp.getcode()
+            if int(status) != 200:
+                return None
+            return json.loads(resp.read())
+    except Exception:
+        return None
+
+
+def estimate_for(url, repo, read_only, steps_total, available_s, timeout=1.0):
+    """Query the tablero estimate endpoint; return the estimate dict or None."""
+    query = {"source": "manos", "repo": repo, "read_only": "1" if read_only else "0",
+             "available_s": str(available_s)}
+    if steps_total is not None:
+        query["steps"] = str(steps_total)
+    return tablero_get(url, "/estimate?" + urllib.parse.urlencode(query), timeout)
+
+
+def fit_warning(estimate, available_s):
+    """Return a warning string when tablero estimates the task will not fit, else None."""
+    if not isinstance(estimate, dict) or estimate.get("fits") is not False:
+        return None
+    return f"estimate p75 {estimate['p75'] / 60:.1f} min exceeds the available {available_s / 60:.1f} min (based on {estimate['n']} similar tasks, level {estimate['level']})"
+
+
+def wait_view(url, task_id, timeout_s):
+    """GET the tablero wait view for a task; return the view dict or None."""
+    return tablero_get(url, f"/wait/manos/{task_id}?timeout={timeout_s}", timeout=timeout_s + 10)
