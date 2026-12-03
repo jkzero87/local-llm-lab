@@ -4,7 +4,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-SOURCES = {"manos", "dsh", "claude-code"}
+SOURCES = {"manos", "dsh", "claude-code", "job"}
 KINDS = {"start", "progress", "end"}
 STATUSES = {"running", "done", "failed", "stopped"}
 STALE_S = 600
@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS tasks(
     source TEXT, task_id TEXT, repo TEXT, read_only INTEGER, model TEXT,
     steps_total INTEGER, step INTEGER, tool_calls INTEGER, last_tool TEXT,
     status TEXT, start_ts REAL, end_ts REAL, budget_s REAL, pred_p50 REAL,
-    last_ts REAL,
+    last_ts REAL, hint_eta_s REAL, hint_ts REAL, stop_at_ts REAL, pct_at_stop REAL,
     PRIMARY KEY(source, task_id))
 """
 _SCHEMA_EVENTS = """
@@ -35,13 +35,17 @@ class Store:
             self.conn.execute("ALTER TABLE tasks ADD COLUMN pred_p50 REAL")
         if "last_ts" not in cols:
             self.conn.execute("ALTER TABLE tasks ADD COLUMN last_ts REAL")
+        for col in ("hint_eta_s", "hint_ts", "stop_at_ts", "pct_at_stop"):
+            if col not in cols:
+                self.conn.execute(f"ALTER TABLE tasks ADD COLUMN {col} REAL")
         self.conn.commit()
 
     def _row_to_dict(self, row):
         if row is None:
             return None
         (source, task_id, repo, read_only, model, steps_total, step, tool_calls,
-         last_tool, status, start_ts, end_ts, budget_s, pred_p50, last_ts) = row
+         last_tool, status, start_ts, end_ts, budget_s, pred_p50, last_ts,
+         hint_eta_s, hint_ts, stop_at_ts, pct_at_stop) = row
         return {
             "source": source,
             "task_id": task_id,
@@ -58,6 +62,10 @@ class Store:
             "budget_s": budget_s,
             "pred_p50": pred_p50,
             "last_ts": last_ts,
+            "hint_eta_s": hint_eta_s,
+            "hint_ts": hint_ts,
+            "stop_at_ts": stop_at_ts,
+            "pct_at_stop": pct_at_stop,
         }
 
     def ingest(self, event):
@@ -90,7 +98,7 @@ class Store:
         row = self.conn.execute(
             "SELECT source, task_id, repo, read_only, model, steps_total, step, "
             "tool_calls, last_tool, status, start_ts, end_ts, budget_s, pred_p50, "
-            "last_ts "
+            "last_ts, hint_eta_s, hint_ts, stop_at_ts, pct_at_stop "
             "FROM tasks WHERE source=? AND task_id=?",
             (source, task_id)).fetchone()
 
@@ -101,7 +109,7 @@ class Store:
             row = self.conn.execute(
                 "SELECT source, task_id, repo, read_only, model, steps_total, step, "
                 "tool_calls, last_tool, status, start_ts, end_ts, budget_s, pred_p50, "
-                "last_ts "
+                "last_ts, hint_eta_s, hint_ts, stop_at_ts, pct_at_stop "
                 "FROM tasks WHERE source=? AND task_id=?",
                 (source, task_id)).fetchone()
 
@@ -111,6 +119,15 @@ class Store:
                 fields[key] = event[key]
         if "read_only" in event:
             fields["read_only"] = 1 if event["read_only"] else 0
+        if "eta_s" in event and event["eta_s"] is not None:
+            fields["hint_eta_s"] = float(event["eta_s"])
+            fields["hint_ts"] = ts
+        if "stop_at" in event:
+            stop_at = event["stop_at"]
+            fields["stop_at_ts"] = (datetime.fromisoformat(stop_at).timestamp()
+                                   if isinstance(stop_at, str) and stop_at else None)
+        if "pct_at_stop" in event:
+            fields["pct_at_stop"] = event["pct_at_stop"]
         if "step" in event:
             old_step = row[6]
             fields["step"] = max(old_step or 0, event["step"])
@@ -145,7 +162,7 @@ class Store:
         row = self.conn.execute(
             "SELECT source, task_id, repo, read_only, model, steps_total, step, "
             "tool_calls, last_tool, status, start_ts, end_ts, budget_s, pred_p50, "
-            "last_ts "
+            "last_ts, hint_eta_s, hint_ts, stop_at_ts, pct_at_stop "
             "FROM tasks WHERE source=? AND task_id=?",
             (source, task_id)).fetchone()
         return self._row_to_dict(row)
@@ -153,7 +170,7 @@ class Store:
     def tasks(self, active=False, now=None):
         cols = ("source, task_id, repo, read_only, model, steps_total, step, "
                 "tool_calls, last_tool, status, start_ts, end_ts, budget_s, pred_p50, "
-                "last_ts")
+                "last_ts, hint_eta_s, hint_ts, stop_at_ts, pct_at_stop")
         if active:
             rows = self.conn.execute(
                 f"SELECT {cols} FROM tasks WHERE status='running' ORDER BY start_ts").fetchall()

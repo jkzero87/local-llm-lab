@@ -336,3 +336,47 @@ def test_stale_running_task_leaves_active_list(srv):
     _, body = get(base + "/tasks")
     [t] = [t for t in body["tasks"] if t["task_id"] == "live"]
     assert t["status"] == "stale"
+
+
+def test_view_uses_producer_eta_hint(srv):
+    base, clock = srv
+    post(base + "/events", ev("start", 1, T0, repo="es-audit", read_only=False, steps_total=250))
+    post(base + "/events", ev("progress", 2, T0, step=37, tool_calls=5, eta_s=600))
+    clock.t = T0 + 100
+    _, v = get(base + "/tasks/manos/live")
+    assert v["status"] == "running"
+    assert v["eta_s"] == pytest.approx(500)
+    assert v["eta_range"] is None
+    assert v["pct"] == pytest.approx(37 / 250)
+
+
+def test_view_late_flag_and_pct_at_stop(srv):
+    base, clock = srv
+    post(base + "/events", ev("start", 1, T0, repo="es-audit", read_only=False, steps_total=250))
+    post(base + "/events", ev("progress", 2, T0, step=37, eta_s=1200,
+                             stop_at=iso(T0 + 1000), pct_at_stop=0.4))
+    clock.t = T0
+    _, v = get(base + "/tasks/manos/live")
+    assert v["eta_s"] == pytest.approx(1200)
+    assert v["late"] is True
+    assert v["pct_at_stop"] == pytest.approx(0.4)
+    assert v["stop_at"] == iso(T0 + 1000)
+    post(base + "/events", ev("progress", 3, T0, step=37, eta_s=600,
+                             stop_at=iso(T0 + 1000), pct_at_stop=0.4))
+    _, v = get(base + "/tasks/manos/live")
+    assert v["late"] is False
+    assert v["pct_at_stop"] == pytest.approx(0.4)
+
+
+def test_view_without_eta_hint_keeps_old_estimate(srv):
+    base, clock = srv
+    post(base + "/events", ev("start", 1, T0, repo="es-audit", read_only=False, steps_total=4))
+    post(base + "/events", ev("progress", 2, T0 + 60, step=2, tool_calls=5))
+    clock.t = T0 + 70
+    _, v = get(base + "/tasks/manos/live")
+    assert v["pct"] == pytest.approx(0.35)
+    assert v["eta_s"] == pytest.approx(70 * 0.65 / 0.35)
+    assert v["eta_range"] == [pytest.approx(130), pytest.approx(230)]
+    assert v["stop_at"] is None
+    assert v["late"] is False
+    assert v["pct_at_stop"] is None

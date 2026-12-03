@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+from datetime import datetime
 from statistics import median
 import re
 import sys
@@ -42,8 +43,23 @@ def view(task, history, now_ts):
     out["pct"] = pct
     overrun = bool(task.get("status") == "running" and st is not None and elapsed > st["p75"])
     out["overrun"] = overrun
-    out["eta_s"] = None if overrun else eta(elapsed, pct, st)
-    out["eta_range"] = ([max(st["p25"] - elapsed, 0), max(st["p75"] - elapsed, 0)] if st and task.get("status") == "running" else None)
+    hint_eta_s = task.get("hint_eta_s")
+    if task.get("status") == "running" and hint_eta_s is not None:
+        hint_ts = task.get("hint_ts")
+        elapsed_since_hint = (now_ts - hint_ts) if hint_ts is not None else 0
+        out["eta_s"] = max(0.0, hint_eta_s - max(elapsed_since_hint, 0))
+        out["eta_range"] = None
+        if task.get("steps_total") and task.get("step") is not None:
+            out["pct"] = task["step"] / task["steps_total"]
+    else:
+        out["eta_s"] = None if overrun else eta(elapsed, pct, st)
+        out["eta_range"] = ([max(st["p25"] - elapsed, 0), max(st["p75"] - elapsed, 0)] if st and task.get("status") == "running" else None)
+    stop_at_ts = task.get("stop_at_ts")
+    out["stop_at"] = (datetime.fromtimestamp(stop_at_ts).astimezone().isoformat(timespec="seconds")
+                      if stop_at_ts is not None else None)
+    eta_s = out["eta_s"]
+    out["late"] = bool(stop_at_ts is not None and eta_s is not None and now_ts + eta_s > stop_at_ts)
+    out["pct_at_stop"] = task.get("pct_at_stop")
     out["similar_n"] = len(found)
     out["similar_level"] = level
     return out
