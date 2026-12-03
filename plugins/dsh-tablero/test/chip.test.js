@@ -38,3 +38,9 @@ test("the chip stays short even for long runs", () => {
   assert.equal(text, "▶ 2 · 1h24m");
   assert.ok(chipFor([task({ pct: 0.99, eta_s: 36000 })]).length <= 15);
 });
+
+test("late tasks (will not finish before stop_at) get a warning mark", () => {
+  assert.equal(chipFor([task({ pct: 0.15, eta_s: 4020, late: true })]), "▶ 15% ~1h07m ⚠");
+  assert.equal(chipFor([task({ pct: 0.15, eta_s: 4020, late: false })]), "▶ 15% ~1h07m");
+  assert.equal(chipFor([task({ eta_s: 600 }), task({ eta_s: 4020, late: true })]), "▶ 2 · ~10m ⚠");
+});

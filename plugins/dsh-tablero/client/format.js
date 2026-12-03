@@ -132,7 +132,7 @@ export function tableRows(tasks) {
  * One task: "▶ 42% ~3m" (or "▶ 5m" elapsed when there is no estimate; percent left out when unknown).
  * Several:  "▶ 3 · ~3m" (time left of the one that ends first), or "▶ 3 · 12m" (longest elapsed) without estimates.
  * "" when nothing is running (the chip hides), "tablero: off" when the service is unreachable (null).
- * Stale tasks never count.
+ * Stale tasks never count. A trailing " ⚠" means some task will not finish before its stop_at (late).
  */
 export function chipFor(tasks) {
   if (tasks === null || tasks === undefined) return "tablero: off";
@@ -144,11 +144,12 @@ export function chipFor(tasks) {
     const parts = ["▶"];
     if (has(t.pct)) parts.push(pctStr(t.pct));
     parts.push(has(t.eta_s) ? `~${fmtDuration(t.eta_s)}` : fmtDuration(t.elapsed_s));
+    if (t.late) parts.push("⚠");
     return parts.join(" ");
   }
   const etas = list.map((t) => t.eta_s).filter(has);
   const tail = etas.length
     ? `~${fmtDuration(Math.min(...etas))}`
     : fmtDuration(Math.max(...list.map((t) => t.elapsed_s ?? 0)));
-  return `▶ ${list.length} · ${tail}`;
+  return `▶ ${list.length} · ${tail}${list.some((t) => t.late) ? " ⚠" : ""}`;
 }
