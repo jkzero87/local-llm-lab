@@ -186,3 +186,20 @@ def test_i_existing_hooks_and_statusline_preserved(tmp_path):
     commands = [h["command"] for e in entries for h in e["hooks"]]
     assert "echo hi" in commands
     assert install.COMMAND in commands
+
+
+def test_user_prompt_submit_with_prompt_sets_prompt_chars(tmp_path):
+    env, stdin = _hook(tmp_path, "UserPromptSubmit", prompt="hola mundo")
+    log = _events()
+    emit.run(stdin, env, lambda u, e: _post(log, u, e))
+    assert len(log) == 1
+    assert log[0]["kind"] == "start"
+    assert log[0]["prompt_chars"] == 10
+
+
+def test_user_prompt_submit_without_prompt_gives_zero(tmp_path):
+    env, stdin = _hook(tmp_path, "UserPromptSubmit")
+    log = _events()
+    emit.run(stdin, env, lambda u, e: _post(log, u, e))
+    assert len(log) == 1
+    assert log[0]["prompt_chars"] == 0

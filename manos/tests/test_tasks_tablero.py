@@ -116,3 +116,19 @@ def test_no_tablero_config_means_no_pulse(tmp_path, monkeypatch):
     del manager.config["tablero"]
     task_id = manager.start(str(repo), "no steps here")["task_id"]
     assert _wait_task(manager, task_id)["status"] == "done"
+
+
+def test_task_start_event_includes_prompt_chars(tmp_path, tablero):
+    manager, repo = _manager(tmp_path, tablero)
+    prompt = 'Before each step print "STEP k/2".'
+    task_id = manager.start(str(repo), prompt)["task_id"]
+    assert _wait_task(manager, task_id)["status"] == "done"
+    deadline = time.time() + 10
+    view = None
+    while time.time() < deadline:
+        view = _view(tablero, task_id)
+        if view and view["prompt_chars"] is not None:
+            break
+        time.sleep(0.1)
+    assert view is not None
+    assert view["prompt_chars"] == len(prompt)

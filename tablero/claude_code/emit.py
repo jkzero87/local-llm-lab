@@ -123,10 +123,12 @@ def run(stdin_text, env, post):
         turn = int(state.get("turn", 0)) + 1
         state["turn"] = turn
         state["tool_calls"] = 0
+        prompt = data.get("prompt")
         _emit(post, url, state_path, state, "start", turn, base, {
             "repo": _repo(cwd),
             "read_only": False,
-            "steps_total": _steps_total(data.get("prompt")),
+            "steps_total": _steps_total(prompt),
+            "prompt_chars": len(prompt) if isinstance(prompt, str) else 0,
         })
     elif hook == "PostToolUse":
         if state:
