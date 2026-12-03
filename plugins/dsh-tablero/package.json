@@ -6,14 +6,30 @@
   "files": [
     "lib/index.js",
     "lib/core.js",
+    "lib/client.js",
     "cordis.patch.yml"
   ],
+  "exports": {
+    ".": {
+      "default": "./lib/index.js"
+    },
+    "./client": {
+      "default": "./lib/client.js"
+    }
+  },
   "scripts": {
-    "test": "node --test test/core.test.js"
+    "build": "tsdown -c tsdown.config.ts",
+    "test": "node --test test/*.test.js"
   },
   "dsh": {
     "bundle": {
       "patch": "cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots"
+      ],
+      "platform": "web"
     }
   }
 }
