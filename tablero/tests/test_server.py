@@ -280,3 +280,48 @@ def test_task_view_overrun_false(srv):
     assert code == 200
     assert v["overrun"] is False
     assert v["eta_s"] is not None
+
+
+def test_start_sets_prediction_from_similar(srv):
+    base, _ = srv
+    post(base + "/events", ev("start", 1, T0, repo="es-audit", read_only=False, steps_total=4))
+    _, v = get(base + "/tasks/manos/live")
+    assert v["pred_p50"] == 200.0
+
+
+def test_stats_math(tmp_path):
+    store = Store(tmp_path / "t.db")
+    for i, (dur, pred) in enumerate([(100, 100), (200, 100), (400, 100)]):
+        tid = f"t{i}"
+        store.ingest({"v": 1, "ts": iso(T0 + i * 10000), "source": "manos", "task_id": tid,
+                      "seq": 1, "kind": "start", "repo": "es-audit", "read_only": False, "steps_total": 4})
+        store.ingest({"v": 1, "ts": iso(T0 + i * 10000 + dur), "source": "manos", "task_id": tid,
+                      "seq": 2, "kind": "end", "status": "done"})
+        store.set_prediction("manos", tid, float(pred))
+    server = make_server(store, port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        code, body = get(base + "/stats")
+        assert code == 200
+        assert body == {"sources": {"manos": {"n": 3, "median_abs_error_pct": 50.0, "within_50pct": 0.67}}}
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_stats_omits_empty_sources(tmp_path):
+    store = Store(tmp_path / "t.db")
+    store.ingest({"v": 1, "ts": iso(T0), "source": "dsh", "task_id": "x", "seq": 1,
+                  "kind": "start", "repo": "es-audit"})
+    store.ingest({"v": 1, "ts": iso(T0 + 50), "source": "dsh", "task_id": "x", "seq": 2,
+                  "kind": "end", "status": "done"})
+    server = make_server(store, port=0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        _, body = get(base + "/stats")
+        assert body == {"sources": {}}
+    finally:
+        server.shutdown()
+        server.server_close()

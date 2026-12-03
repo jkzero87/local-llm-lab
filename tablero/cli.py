@@ -104,6 +104,14 @@ def _finished_recent(tasks, n=5):
     return finished[:n]
 
 
+def render_stats(sources):
+    if not sources:
+        return "no calibrated tasks yet"
+    return "\n".join(
+        f"{src}: n={st['n']} median error {st['median_abs_error_pct']}% within50%={st['within_50pct']}"
+        for src, st in sources.items())
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="tablero cli")
     parser.add_argument("--url", default="http://127.0.0.1:8097")
@@ -111,7 +119,14 @@ def main(argv=None):
     sub.add_parser("line", help="print one-line status")
     w = sub.add_parser("watch", help="refresh table until Ctrl-C")
     w.add_argument("--interval", type=float, default=2)
+    sub.add_parser("stats", help="print calibration stats per source")
     args = parser.parse_args(argv)
+
+    if args.cmd == "stats":
+        data = fetch(args.url, "/stats")
+        sources = data.get("sources") if isinstance(data, dict) else None
+        print(render_stats(sources))
+        return
 
     if args.cmd == "line":
         data = fetch(args.url, "/tasks?active=1")

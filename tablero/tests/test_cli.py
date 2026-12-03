@@ -44,3 +44,15 @@ def test_render_table_exact():
 
 def test_fetch_error():
     assert fetch("http://127.0.0.1:9", "/tasks") is None
+
+
+def test_render_stats_line_format():
+    from tablero.cli import render_stats
+    assert render_stats(None) == "no calibrated tasks yet"
+    assert render_stats({}) == "no calibrated tasks yet"
+    assert render_stats({"manos": {"n": 3, "median_abs_error_pct": 50.0, "within_50pct": 0.67}}) == \
+        "manos: n=3 median error 50.0% within50%=0.67"
+    two = {"manos": {"n": 3, "median_abs_error_pct": 50.0, "within_50pct": 0.67},
+                     "dsh": {"n": 1, "median_abs_error_pct": 10.0, "within_50pct": 1.0}}
+    assert render_stats(two) == \
+        "manos: n=3 median error 50.0% within50%=0.67\ndsh: n=1 median error 10.0% within50%=1.0"

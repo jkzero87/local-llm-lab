@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+from statistics import median
 import re
 import sys
 import time
@@ -122,6 +123,8 @@ def make_server(store, host="127.0.0.1", port=8097, now=time.time):
                     self.handle_task_one(unquote(segs[2]), unquote(segs[3]))
                 else:
                     self.send_json(404, {"ok": False, "error": "not found"})
+            elif path == "/stats":
+                self.handle_stats()
             elif path == "/estimate":
                 self.handle_estimate(qs)
             elif path.startswith("/wait/"):
@@ -145,6 +148,15 @@ def make_server(store, host="127.0.0.1", port=8097, now=time.time):
             try:
                 with cond:
                     new = store.ingest(body)
+                    if new and body.get("kind") == "start":
+                        task = store.task(body.get("source"), body.get("task_id"))
+                        history = [t for t in store.tasks()
+                                   if not (t.get("source") == task.get("source")
+                                           and t.get("task_id") == task.get("task_id"))]
+                        found, _level = similar(history, task)
+                        st = stats(found)
+                        if st:
+                            store.set_prediction(task["source"], task["task_id"], st["p50"])
                     cond.notify_all()
             except (ValueError, KeyError, TypeError) as e:
                 msg = str(e) or type(e).__name__
@@ -167,6 +179,32 @@ def make_server(store, host="127.0.0.1", port=8097, now=time.time):
                     return self.send_json(404, {"ok": False})
                 v = view(task, store.tasks(), now())
             return self.send_json(200, v)
+
+        def handle_stats(self):
+            with cond:
+                tasks = store.tasks()
+            errors = {}
+            for t in tasks:
+                if t.get("status") != "done":
+                    continue
+                if t.get("pred_p50") is None:
+                    continue
+                if t.get("start_ts") is None or t.get("end_ts") is None:
+                    continue
+                actual = t["end_ts"] - t["start_ts"]
+                if actual <= 0:
+                    continue
+                err = abs(actual - t["pred_p50"]) / actual * 100
+                errors.setdefault(t.get("source"), []).append(err)
+            sources = {}
+            for src, errs in errors.items():
+                if not errs:
+                    continue
+                n = len(errs)
+                sources[src] = {"n": n,
+                                "median_abs_error_pct": round(median(errs), 1),
+                                "within_50pct": round(sum(1 for e in errs if e <= 50) / n, 2)}
+            return self.send_json(200, {"sources": sources})
 
         def handle_estimate(self, qs):
             source = qs.get("source", [None])[0]

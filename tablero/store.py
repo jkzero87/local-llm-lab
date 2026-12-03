@@ -12,7 +12,7 @@ _SCHEMA_TASKS = """
 CREATE TABLE IF NOT EXISTS tasks(
     source TEXT, task_id TEXT, repo TEXT, read_only INTEGER, model TEXT,
     steps_total INTEGER, step INTEGER, tool_calls INTEGER, last_tool TEXT,
-    status TEXT, start_ts REAL, end_ts REAL, budget_s REAL,
+    status TEXT, start_ts REAL, end_ts REAL, budget_s REAL, pred_p50 REAL,
     PRIMARY KEY(source, task_id))
 """
 _SCHEMA_EVENTS = """
@@ -28,13 +28,16 @@ class Store:
         self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self.conn.execute(_SCHEMA_TASKS)
         self.conn.execute(_SCHEMA_EVENTS)
+        cols = [r[1] for r in self.conn.execute("PRAGMA table_info(tasks)")]
+        if "pred_p50" not in cols:
+            self.conn.execute("ALTER TABLE tasks ADD COLUMN pred_p50 REAL")
         self.conn.commit()
 
     def _row_to_dict(self, row):
         if row is None:
             return None
         (source, task_id, repo, read_only, model, steps_total, step, tool_calls,
-         last_tool, status, start_ts, end_ts, budget_s) = row
+         last_tool, status, start_ts, end_ts, budget_s, pred_p50) = row
         return {
             "source": source,
             "task_id": task_id,
@@ -49,6 +52,7 @@ class Store:
             "start_ts": start_ts,
             "end_ts": end_ts,
             "budget_s": budget_s,
+            "pred_p50": pred_p50,
         }
 
     def ingest(self, event):
@@ -80,7 +84,7 @@ class Store:
 
         row = self.conn.execute(
             "SELECT source, task_id, repo, read_only, model, steps_total, step, "
-            "tool_calls, last_tool, status, start_ts, end_ts, budget_s "
+            "tool_calls, last_tool, status, start_ts, end_ts, budget_s, pred_p50 "
             "FROM tasks WHERE source=? AND task_id=?",
             (source, task_id)).fetchone()
 
@@ -90,7 +94,7 @@ class Store:
                 (source, task_id, ts))
             row = self.conn.execute(
                 "SELECT source, task_id, repo, read_only, model, steps_total, step, "
-                "tool_calls, last_tool, status, start_ts, end_ts, budget_s "
+                "tool_calls, last_tool, status, start_ts, end_ts, budget_s, pred_p50 "
                 "FROM tasks WHERE source=? AND task_id=?",
                 (source, task_id)).fetchone()
 
@@ -120,10 +124,17 @@ class Store:
         self.conn.commit()
         return True
 
+    def set_prediction(self, source, task_id, pred_p50):
+        cur = self.conn.execute(
+            "UPDATE tasks SET pred_p50=? WHERE source=? AND task_id=? AND pred_p50 IS NULL",
+            (pred_p50, source, task_id))
+        self.conn.commit()
+        return cur.rowcount > 0
+
     def task(self, source, task_id):
         row = self.conn.execute(
             "SELECT source, task_id, repo, read_only, model, steps_total, step, "
-            "tool_calls, last_tool, status, start_ts, end_ts, budget_s "
+            "tool_calls, last_tool, status, start_ts, end_ts, budget_s, pred_p50 "
             "FROM tasks WHERE source=? AND task_id=?",
             (source, task_id)).fetchone()
         return self._row_to_dict(row)
@@ -132,12 +143,12 @@ class Store:
         if active:
             rows = self.conn.execute(
                 "SELECT source, task_id, repo, read_only, model, steps_total, step, "
-                "tool_calls, last_tool, status, start_ts, end_ts, budget_s "
+                "tool_calls, last_tool, status, start_ts, end_ts, budget_s, pred_p50 "
                 "FROM tasks WHERE status='running' ORDER BY start_ts").fetchall()
         else:
             rows = self.conn.execute(
                 "SELECT source, task_id, repo, read_only, model, steps_total, step, "
-                "tool_calls, last_tool, status, start_ts, end_ts, budget_s "
+                "tool_calls, last_tool, status, start_ts, end_ts, budget_s, pred_p50 "
                 "FROM tasks ORDER BY start_ts").fetchall()
         return [self._row_to_dict(r) for r in rows]
 

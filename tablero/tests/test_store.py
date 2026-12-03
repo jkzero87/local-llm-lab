@@ -121,3 +121,12 @@ def test_backfill_keeps_live_data_for_existing_task(tmp_path):
     assert r9["step"] == 2
     assert r9["last_tool"] == "bash"
     assert r9["end_ts"] == 160.0
+
+
+def test_set_prediction_only_fills_null(tmp_path):
+    s = Store(tmp_path / "t.db")
+    s.ingest(ev("start", 1, repo="a"))
+    assert s.set_prediction("manos", "t1", 200.0) is True
+    assert s.task("manos", "t1")["pred_p50"] == 200.0
+    assert s.set_prediction("manos", "t1", 999.0) is False
+    assert s.task("manos", "t1")["pred_p50"] == 200.0
