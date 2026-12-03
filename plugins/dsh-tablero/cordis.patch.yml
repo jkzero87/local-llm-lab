@@ -1,0 +1,4 @@
+# dsh-tablero — report desktop dsh turns to tablero
+- insert:
+    - id: tablero
+      name: dsh-tablero

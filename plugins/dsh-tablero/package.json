@@ -1,0 +1,19 @@
+{
+  "name": "dsh-tablero",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "lib/index.js",
+  "files": [
+    "lib/index.js",
+    "lib/core.js",
+    "cordis.patch.yml"
+  ],
+  "scripts": {
+    "test": "node --test test/core.test.js"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "cordis.patch.yml"
+    }
+  }
+}
