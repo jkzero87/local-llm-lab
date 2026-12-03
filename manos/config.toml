@@ -54,3 +54,9 @@ TMPDIR = "/tmp"
 DSH_HOME = "/home/jkzero/.local/share/deepseek-harness"
 # tsx resolves the repo's path aliases only through this tsconfig when cwd is elsewhere.
 TSX_TSCONFIG_PATH = "/home/jkzero/deepseek-harness-worktrees/manos-runtime/tsconfig.json"
+
+# tablero: progress monitor on 127.0.0.1 only. manos posts start/progress/end events;
+# if the service is down the posts fail silently and tasks run as usual.
+[tablero]
+url = "http://127.0.0.1:8097"
+pulse_s = 5

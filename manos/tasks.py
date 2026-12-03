@@ -27,6 +27,7 @@ import uuid
 from pathlib import Path
 
 from checker import CheckRejected, resolve_repo
+from tablero_emit import Pulse, prompt_steps
 
 EXIT_MARKER = re.compile(r"\[exit code: (-?\d+)\]")
 
@@ -284,6 +285,15 @@ class TaskManager:
             self._write_meta(task_id, meta)
             self.procs[task_id] = proc
             threading.Thread(target=self._watch, args=(task_id, proc), daemon=True).start()
+            tablero = self.config.get("tablero")
+            if tablero and tablero.get("url"):
+                pulse = Pulse(url=tablero["url"], task_id=task_id, transcript=run_dir / "transcript.jsonl",
+                              repo=repo_path.name, read_only=read_only, model=tablero.get("model"),
+                              steps_total=prompt_steps(prompt),
+                              budget_s=float(self.config["task_timeout_min"]) * 60,
+                              snapshot=lambda: self.status(task_id),
+                              interval=float(tablero.get("pulse_s", 5)))
+                threading.Thread(target=pulse.run, name=f"tablero-pulse-{task_id}", daemon=True).start()
         return {"task_id": task_id, "repo": str(repo_path), "read_only": read_only, "status": "running", "pid": proc.pid}
 
     def _watch(self, task_id: str, proc: subprocess.Popen) -> None:
