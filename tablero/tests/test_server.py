@@ -325,3 +325,14 @@ def test_stats_omits_empty_sources(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_stale_running_task_leaves_active_list(srv):
+    base, clock = srv
+    post(base + "/events", ev("start", 1, T0, repo="es-audit"))
+    clock.t = T0 + 601
+    _, body = get(base + "/tasks?active=1")
+    assert body["tasks"] == []
+    _, body = get(base + "/tasks")
+    [t] = [t for t in body["tasks"] if t["task_id"] == "live"]
+    assert t["status"] == "stale"

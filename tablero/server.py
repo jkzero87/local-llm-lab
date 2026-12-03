@@ -150,7 +150,7 @@ def make_server(store, host="127.0.0.1", port=8097, now=time.time):
                     new = store.ingest(body)
                     if new and body.get("kind") == "start":
                         task = store.task(body.get("source"), body.get("task_id"))
-                        history = [t for t in store.tasks()
+                        history = [t for t in store.tasks(now=now())
                                    if not (t.get("source") == task.get("source")
                                            and t.get("task_id") == task.get("task_id"))]
                         found, _level = similar(history, task)
@@ -166,9 +166,9 @@ def make_server(store, host="127.0.0.1", port=8097, now=time.time):
         def handle_tasks(self, qs):
             active = qs.get("active", ["0"])[0] == "1"
             with cond:
-                tasks = store.tasks(active=active)
-                history = store.tasks()
                 now_ts = now()
+                tasks = store.tasks(active=active, now=now_ts)
+                history = store.tasks(now=now_ts)
                 views = [view(t, history, now_ts) for t in tasks]
             return self.send_json(200, {"tasks": views})
 
@@ -177,12 +177,12 @@ def make_server(store, host="127.0.0.1", port=8097, now=time.time):
                 task = store.task(source, task_id)
                 if task is None:
                     return self.send_json(404, {"ok": False})
-                v = view(task, store.tasks(), now())
+                v = view(task, store.tasks(now=now()), now())
             return self.send_json(200, v)
 
         def handle_stats(self):
             with cond:
-                tasks = store.tasks()
+                tasks = store.tasks(now=now())
             errors = {}
             for t in tasks:
                 if t.get("status") != "done":
@@ -227,7 +227,7 @@ def make_server(store, host="127.0.0.1", port=8097, now=time.time):
                     return self.send_json(400, {"ok": False, "error": "invalid available_s"})
             query = {"source": source, "repo": repo, "read_only": read_only, "steps_total": steps_total}
             with cond:
-                history = store.tasks()
+                history = store.tasks(now=now())
                 found, level = similar(history, query)
                 st = stats(found)
             resp = {"n": len(found), "level": level,
@@ -261,12 +261,12 @@ def make_server(store, host="127.0.0.1", port=8097, now=time.time):
                     return self.send_json(404, {"ok": False})
                 start = time.time()
                 deadline = start + timeout
-                v0 = view(initial, store.tasks(), now())
+                v0 = view(initial, store.tasks(now=now()), now())
                 reason = None
                 v = v0
                 while True:
                     task = store.task(source, task_id)
-                    v = view(task, store.tasks(), now())
+                    v = view(task, store.tasks(now=now()), now())
                     if v["status"] != v0["status"]:
                         reason = "status"
                         break
@@ -293,7 +293,7 @@ def make_server(store, host="127.0.0.1", port=8097, now=time.time):
             self.end_headers()
             while True:
                 with cond:
-                    views = [view(t, store.tasks(), now()) for t in store.tasks(active=True)]
+                    views = [view(t, store.tasks(now=now()), now()) for t in store.tasks(active=True, now=now())]
                 payload = "data: " + json.dumps({"tasks": views}) + "\n\n"
                 try:
                     self.wfile.write(payload.encode())
