@@ -80,4 +80,4 @@ service is verified directly.
 - The remote bridge to this machine cuts tool calls at 140 s, so task_wait is capped at 120 s and waits for status changes only by default (delta=1.0).
 - manos tests need manos/.venv/bin/python3; inside the task sandbox only the two bwrap-nesting tests fail. Repo facts and the task protocol live in AGENTS.md, which dsh loads automatically.
 - Calibration: pred_p50 is stored at task start; GET /stats and `tablero.cli stats` report median absolute error per source.
-- Open: the Inkling model profile in plugins/dsh-preset-standard-light is applied only inside the desktop app (process.versions.electron), so headless manos tasks run without it.
+- Corrected: headless manos tasks DO get the Inkling profile: manos/dsh-basalt.overlay.yml copies it as personaSuffix (headless selects no preset); manos/tests/test_profile_sync.py fails if the copy drifts from the preset.
