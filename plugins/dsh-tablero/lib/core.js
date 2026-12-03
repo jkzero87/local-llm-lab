@@ -9,6 +9,7 @@
 const TURN_START = "turn/start";
 const TOOL_CALL = "tool/call";
 const TURN_END = "turn/end";
+const USER_MESSAGE = "user/message";
 
 /** Map a TurnEndReason kind (see packages/core/session/src/types.ts) onto an end status. */
 function statusFor(reason) {
@@ -29,17 +30,32 @@ function toolNameOf(data) {
   return typeof name === "string" ? name : "";
 }
 
+/**
+ * Total character length of a user message's text blocks. Only text blocks
+ * count; anything else (reasoning, images, …) is ignored.
+ */
+function textCharsOf(data) {
+  const content = Array.isArray(data?.content) ? data.content : [];
+  let total = 0;
+  for (const block of content) {
+    if (block && block.type === "text" && typeof block.text === "string") {
+      total += block.text.length;
+    }
+  }
+  return total;
+}
+
 export function createReporter({ post, now, repoOf }) {
   if (typeof post !== "function") throw new TypeError("createReporter: post must be a function");
   const clock = typeof now === "function" ? now : () => Date.now();
   const repoOfFn = typeof repoOf === "function" ? repoOf : () => "";
-  /** Per session.id: { seq, toolCalls } */
+  /** Per session.id: { seq, toolCalls, promptChars } */
   const sessions = new Map();
 
   const stateOf = (sessionId) => {
     let state = sessions.get(sessionId);
     if (state === undefined) {
-      state = { seq: 0, toolCalls: 0 };
+      state = { seq: 0, toolCalls: 0, promptChars: null };
       sessions.set(sessionId, state);
     }
     return state;
@@ -85,9 +101,21 @@ export function createReporter({ post, now, repoOf }) {
       if (event === null || typeof event !== "object") return;
       if (typeof session.id !== "string" || session.id === "") return;
       const data = event.data ?? {};
+      if (event.type === USER_MESSAGE) {
+        const source = data?.source;
+        if (source && source.kind === "user") {
+          stateOf(session.id).promptChars = textCharsOf(data);
+        }
+        // Other-source user messages (biblioteca-cue et al.) are not the
+        // user's own prompt: ignored.
+        return;
+      }
       if (event.type === TURN_START) {
-        stateOf(session.id).toolCalls = 0;
-        emit(session, data, { kind: "start", repo: safeRepoOf(session), read_only: false });
+        const state = stateOf(session.id);
+        state.toolCalls = 0;
+        const fields = { kind: "start", repo: safeRepoOf(session), read_only: false };
+        if (state.promptChars !== null) fields.prompt_chars = state.promptChars;
+        emit(session, data, fields);
         return;
       }
       if (event.type === TOOL_CALL) {
