@@ -190,3 +190,37 @@ def test_output_cap(repo):
     out = run_check(validate(str(repo), "cat big.txt", allowed(repo)), 8000, 10)
     assert "TRUNCATED" in out
     assert len(out) < 8300
+
+
+def test_git_log_quoted_format_is_one_argv(repo):
+    validated = validate(str(repo), 'git log --format="%h %s" -1', allowed(repo))
+    assert validated.pipeline[0] == ["git", "log", "--format=%h %s", "-1"]
+
+
+def test_grep_pattern_with_escaped_quote(repo):
+    validated = validate(str(repo), 'grep -e "a\\"b" x.txt', allowed(repo))
+    assert 'a"b' in validated.pipeline[0]
+
+
+def test_quoted_pipe_is_literal_argument(repo):
+    validated = validate(str(repo), 'grep "x|y" data/a.txt', allowed(repo))
+    assert len(validated.pipeline) == 1
+    assert "x|y" in validated.pipeline[0]
+
+
+def test_quoted_glob_stays_literal_unquoted_glob_expands(repo):
+    quoted = validate(str(repo), "grep x 'data/*.txt'", allowed(repo))
+    assert "data/*.txt" in quoted.pipeline[0]
+    unquoted = validate(str(repo), "grep x data/*.txt", allowed(repo))
+    assert "data/a.txt" in unquoted.pipeline[0]
+    assert "data/b.txt" in unquoted.pipeline[0]
+    assert "data/*.txt" not in unquoted.pipeline[0]
+
+
+@pytest.mark.parametrize(
+    "command",
+    ['git log --format="%h %s -1', "grep 'x data/a.txt", 'grep "x data/a.txt'],
+)
+def test_unbalanced_quotes_rejected(repo, command):
+    with pytest.raises(CheckRejected):
+        validate(str(repo), command, allowed(repo))

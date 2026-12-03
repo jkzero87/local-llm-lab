@@ -26,7 +26,6 @@ import fnmatch
 import glob
 import os
 import re
-import shlex
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -104,21 +103,76 @@ def resolve_repo(repo: str, allowed_repos: list[str]) -> Path:
     return candidate
 
 
-def _tokens(command: str) -> list[str]:
-    """Split without removing quotes, so quoted arguments can skip glob expansion."""
-    lexer = shlex.shlex(command, posix=False, punctuation_chars="();<>|&")
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    try:
-        return list(lexer)
-    except ValueError as error:
-        raise CheckRejected(f"cannot parse command: {error}") from error
+def _tokens(command: str) -> list[tuple[str, bool]]:
+    """Split one command line into (text, quoted) pairs.
 
+    `quoted` is True when any part of the token came from inside quotes, so
+    quoted tokens are never glob-expanded and never act as punctuation.
+    Unbalanced quotes raise CheckRejected.
+    """
+    tokens: list[tuple[str, bool]] = []
+    index = 0
+    length = len(command)
 
-def _unquote(token: str) -> tuple[str, bool]:
-    if len(token) >= 2 and token[0] == token[-1] and token[0] in "'\"":
-        return token[1:-1], True
-    return token, False
+    while index < length:
+        ch = command[index]
+        if ch.isspace():
+            index += 1
+            continue
+        if ch in PUNCTUATION:
+            # A run of punctuation characters is one unquoted operator token.
+            run = []
+            while index < length and command[index] in PUNCTUATION:
+                run.append(command[index])
+                index += 1
+            tokens.append(("".join(run), False))
+            continue
+        text: list[str] = []
+        quoted = False
+        while index < length:
+            ch = command[index]
+            if ch.isspace() or ch in PUNCTUATION:
+                break
+            if ch == "'":
+                # Single quotes: literal text, no escapes inside.
+                quoted = True
+                pos = index + 1
+                while pos < length and command[pos] != "'":
+                    text.append(command[pos])
+                    pos += 1
+                if pos >= length:
+                    raise CheckRejected("unbalanced quotes in command")
+                index = pos + 1
+                continue
+            if ch == '"':
+                # Double quotes: backslash escapes the next character.
+                quoted = True
+                pos = index + 1
+                while pos < length and command[pos] != '"':
+                    if command[pos] == "\\" and pos + 1 < length:
+                        text.append(command[pos + 1])
+                        pos += 2
+                        continue
+                    text.append(command[pos])
+                    pos += 1
+                if pos >= length:
+                    raise CheckRejected("unbalanced quotes in command")
+                index = pos + 1
+                continue
+            if ch == "\\":
+                # Unquoted backslash escapes the next character.
+                if index + 1 < length:
+                    text.append(command[index + 1])
+                    index += 2
+                else:
+                    text.append(ch)
+                    index += 1
+                continue
+            text.append(ch)
+            index += 1
+        if text or quoted:
+            tokens.append(("".join(text), quoted))
+    return tokens
 
 
 def _inside(repo: Path, value: str) -> bool:
@@ -143,8 +197,7 @@ def _check_path_arg(repo: Path, value: str) -> None:
             raise CheckRejected(f"path {path_part!r} looks like a secrets file")
 
 
-def _expand(repo: Path, raw: str) -> list[str]:
-    value, quoted = _unquote(raw)
+def _expand(repo: Path, value: str, quoted: bool) -> list[str]:
     if quoted or not any(ch in value for ch in "*?["):
         return [value]
     if value.startswith(("/", "~")):
@@ -254,15 +307,15 @@ def validate(repo: str, command: str, allowed_repos: list[str]) -> Validated:
     if "`" in command or "$(" in command:
         raise CheckRejected("command substitution is not allowed")
     pipeline: list[list[str]] = [[]]
-    for token in _tokens(command):
-        if token and all(ch in PUNCTUATION for ch in token):
-            if token != "|":
-                raise CheckRejected(f"operator {token!r} is not allowed (no ;, &&, ||, &, redirection or subshells)")
+    for text, quoted in _tokens(command):
+        if not quoted and text and all(ch in PUNCTUATION for ch in text):
+            if text != "|":
+                raise CheckRejected(f"operator {text!r} is not allowed (no ;, &&, ||, &, redirection or subshells)")
             if not pipeline[-1]:
                 raise CheckRejected("empty pipeline segment")
             pipeline.append([])
             continue
-        pipeline[-1].extend(_expand(repo_path, token))
+        pipeline[-1].extend(_expand(repo_path, text, quoted))
     if not pipeline[-1]:
         raise CheckRejected("empty pipeline segment")
     for index, segment in enumerate(pipeline):
