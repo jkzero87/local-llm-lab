@@ -220,6 +220,20 @@ def test_get_tasks_cors_extra_origin_from_env(monkeypatch, tmp_path):
         server.server_close()
 
 
+def test_get_tasks_cors_default_dsh_app_origin(monkeypatch, tmp_path):
+    monkeypatch.delenv("TABLERO_ORIGINS", raising=False)
+    store = Store(tmp_path / "t.db")
+    server = make_server(store, port=0, now=lambda: T0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        _, headers, _ = get_with_origin(base + "/tasks", "dsh-app://app")
+        assert headers["Access-Control-Allow-Origin"] == "dsh-app://app"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_options_tasks_allowed_origin(srv):
     base, _ = srv
     req = urllib.request.Request(base + "/tasks", method="OPTIONS",

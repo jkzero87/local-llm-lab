@@ -16,9 +16,11 @@ MAX_WAIT_S = 180
 
 LOCAL_ORIGIN_RE = re.compile(r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$")
 
+DEFAULT_ORIGINS = {"dsh-app://app"}
+
 
 def allowed_origin(origin, extra):
-    if LOCAL_ORIGIN_RE.match(origin) or origin in extra:
+    if LOCAL_ORIGIN_RE.match(origin) or origin in extra or origin in DEFAULT_ORIGINS:
         return origin
     return None
 
