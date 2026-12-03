@@ -16,8 +16,7 @@ const POLL_MS = 3_000
 
 const MUTED_STYLE: React.CSSProperties = {
   fontSize: 12,
-  color: '#8a8a8a',
-  opacity: 0.8,
+  color: '#f59e0b',
   whiteSpace: 'nowrap',
   cursor: 'default',
 }
