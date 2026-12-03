@@ -1,0 +1,12 @@
+[Unit]
+Description=tablero - local agent task monitor (127.0.0.1:8097)
+
+[Service]
+Type=simple
+WorkingDirectory=/home/jkzero/local-llm-lab
+ExecStart=/home/jkzero/local-llm-lab/manos/.venv/bin/python3 -m tablero.server --db %h/.local/share/tablero/tablero.db --runs /home/jkzero/local-llm-lab/manos/runs --port 8097
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

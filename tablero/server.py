@@ -226,7 +226,7 @@ def main():
     db_path.parent.mkdir(parents=True, exist_ok=True)
     with Store(db_path) as store:
         count = store.backfill_manos(args.runs)
-        print(f"backfilled {count}")
+        print(f"backfilled {count}", flush=True)
         server = make_server(store, host="127.0.0.1", port=args.port)
         try:
             server.serve_forever()
