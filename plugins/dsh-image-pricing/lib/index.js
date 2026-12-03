@@ -14,9 +14,10 @@ const inject = ["llm"];
 const OFFLOADED_TEXT = "[image removed from this request; call read_image to view it again]";
 
 /**
- * Validate the configured routes.
- * @param {{routes?: Array<{provider: string, model: string, tokens: number}>}} [config] - the plugin row config.
- * @returns {Map<string, number>} tokens per image, keyed by route.
+ * Validate the configured routes. A route prices each image either at a fixed `tokens`, or per tile from the
+ * attachment's size: `ceil(width / tilePx) * ceil(height / tilePx) + extraTokens`.
+ * @param {{routes?: Array<{provider: string, model: string, tokens?: number, tilePx?: number, extraTokens?: number}>}} [config] - the plugin row config.
+ * @returns {Map<string, {tokens?: number, tilePx?: number, extraTokens?: number}>} the price rule per route.
  */
 function resolveRoutes(config) {
   const routes = config?.routes;
@@ -25,13 +26,37 @@ function resolveRoutes(config) {
   }
   const prices = new Map();
   for (const route of routes) {
-    if (typeof route?.provider !== "string" || typeof route?.model !== "string"
-      || !Number.isInteger(route?.tokens) || route.tokens < 1) {
-      throw new TypeError("image-pricing: each route needs provider, model and a positive integer tokens");
+    if (typeof route?.provider !== "string" || typeof route?.model !== "string") {
+      throw new TypeError("image-pricing: each route needs provider and model");
     }
-    prices.set(JSON.stringify([route.provider, route.model]), route.tokens);
+    const fixed = route.tokens !== undefined;
+    const tiled = route.tilePx !== undefined || route.extraTokens !== undefined;
+    if (fixed === tiled) {
+      throw new TypeError("image-pricing: each route needs either tokens or tilePx and extraTokens");
+    }
+    if (fixed && (!Number.isInteger(route.tokens) || route.tokens < 1)) {
+      throw new TypeError("image-pricing: tokens must be a positive integer");
+    }
+    if (tiled && (!Number.isInteger(route.tilePx) || route.tilePx < 1
+      || !Number.isInteger(route.extraTokens) || route.extraTokens < 0)) {
+      throw new TypeError("image-pricing: tilePx must be a positive integer and extraTokens a non-negative integer");
+    }
+    prices.set(JSON.stringify([route.provider, route.model]),
+      fixed ? { tokens: route.tokens } : { tilePx: route.tilePx, extraTokens: route.extraTokens });
   }
   return prices;
+}
+
+/**
+ * Tokens one retained image costs on a route.
+ * @param {{tokens?: number, tilePx?: number, extraTokens?: number}} rule - the route's price rule.
+ * @param {{attachment?: {width?: number, height?: number}}} image - the request image block.
+ * @returns {number} the image's visual tokens.
+ */
+function imageTokens(rule, image) {
+  if (rule.tokens !== undefined) return rule.tokens;
+  const { width, height } = image.attachment;
+  return Math.ceil(width / rule.tilePx) * Math.ceil(height / rule.tilePx) + rule.extraTokens;
 }
 
 /**
@@ -45,16 +70,16 @@ function apply(ctx, config) {
     const llm = ctx.get("llm");
     const original = llm.imageRequestPricing;
     llm.imageRequestPricing = function imageRequestPricing(provider, model) {
-      const tokens = prices.get(JSON.stringify([provider, model]));
-      if (tokens === undefined) return original.call(this, provider, model);
+      const rule = prices.get(JSON.stringify([provider, model]));
+      if (rule === undefined) return original.call(this, provider, model);
       return {
         priceImages: (images) => images.map((image) => (image.offloaded === true
           ? { visualTokens: 0, text: OFFLOADED_TEXT }
-          : { visualTokens: tokens, text: "" })),
+          : { visualTokens: imageTokens(rule, image), text: "" })),
       };
     };
     return () => { llm.imageRequestPricing = original; };
   });
 }
 
-export { name, inject, apply };
+export { name, inject, apply, imageTokens };

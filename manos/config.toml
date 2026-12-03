@@ -1,0 +1,62 @@
+# manos configuration. Paths are absolute; ~ is expanded.
+allowed_repos = [
+  "/home/jkzero/es-audit",
+  "/home/jkzero/local-llm-lab",
+  "/home/jkzero/jira-rag",
+  "/home/jkzero/es-reasoning-finetune",
+]
+# Tasks here run with dsh's read-only permission preset ([dsh] read_only_permission_mode);
+# check accepts them too. manos never writes to them (no stash snapshot, no index refresh).
+# This file is re-read on every tool call: edits apply without restarting the Claude app.
+read_only_repos = [
+  "~/deepseek-harness",
+]
+basalt_url = "http://127.0.0.1:8093"
+# Read only to build the Authorization header; never printed.
+api_key_file = "~/.config/llama/api_key"
+report_cap_chars = 12000
+task_timeout_min = 60
+check_output_cap_chars = 8000
+check_timeout_s = 30
+
+# dsh headless command, run from a git worktree pinned at the commit the installed
+# desktop app (0.2.2-rc.5 port) was built from: 42e00a3b652825931abdfc534dffc709f8194ed5.
+# workspace-write: the sandbox lets the agent write only inside the task repo (cwd).
+# The prompt is sent on stdin ("-"); {manos_dir} is replaced with this directory; cwd is the task repo.
+[dsh]
+# Wrapper put before `command`: a private tmpfs /tmp for the whole dsh process tree, so nothing a
+# task writes to /tmp (dsh's write/edit tools may write /tmp under workspace-write) reaches the host.
+# Ubuntu's bwrap AppArmor profile forbids a second bwrap inside this one; dsh's Linux sandbox then
+# falls back to Landlock (full enforcement) and fails closed if that is unusable too.
+wrapper = ["/usr/bin/bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp", "--"]
+command = [
+  "/home/jkzero/.local/node-current/bin/node",
+  "--import", "file:///home/jkzero/deepseek-harness-worktrees/manos-runtime/node_modules/tsx/dist/esm/index.mjs",
+  "/home/jkzero/deepseek-harness-worktrees/manos-runtime/apps/cli/src/bin.ts",
+  "--profile", "headless",
+  "--patch", "{manos_dir}/dsh-basalt.overlay.yml",
+  "--json",
+  "--permission-mode", "workspace-write",
+  "--approval-policy", "never",
+  "-",
+]
+
+# Replaces the --permission-mode value for read_only_repos. "read-only" is a preset of the pinned
+# runtime's base bundle (packages/bundle/base/cordis.patch.yml:269-270, sandbox: read-only), selected
+# by the headless --permission-mode <preset> flag (packages/bundle/headless/src/startup.ts:60).
+read_only_permission_mode = "read-only"
+
+[dsh.env]
+# os.tmpdir() must be the private /tmp, not a host temp dir inherited from the launcher.
+TMPDIR = "/tmp"
+# The desktop app's DSH home: its .env holds LLAMACPP_LOCAL_API_KEY and its
+# sessions/ dir receives each task's persisted Session.
+DSH_HOME = "/home/jkzero/.local/share/deepseek-harness"
+# tsx resolves the repo's path aliases only through this tsconfig when cwd is elsewhere.
+TSX_TSCONFIG_PATH = "/home/jkzero/deepseek-harness-worktrees/manos-runtime/tsconfig.json"
+
+# tablero: progress monitor on 127.0.0.1 only. manos posts start/progress/end events;
+# if the service is down the posts fail silently and tasks run as usual.
+[tablero]
+url = "http://127.0.0.1:8097"
+pulse_s = 5

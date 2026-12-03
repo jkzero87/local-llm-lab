@@ -7,3 +7,9 @@
           - provider: llamacpp-vision
             model: /home/jkzero/models/Qwen3.8-27B-GSQ/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf
             tokens: 1400
+          # Basalt Inkling 2 Mini: ceil(w/40) * ceil(h/40) + 3, equal to the measured prompt-token deltas for 256x256 to
+          # 3840x2160 (notes/2026-11-30-basalt-image-tokens.md).
+          - provider: basalt-local
+            model: inkling-2-mini-basalt
+            tilePx: 40
+            extraTokens: 3

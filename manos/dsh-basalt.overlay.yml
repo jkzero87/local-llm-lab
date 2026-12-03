@@ -1,0 +1,251 @@
+# manos overlay for the headless profile, applied after its bundles and user layer.
+# The headless profile (profiles/headless/package.json) lists the desktop profile's plugin
+# packages and bundles, with @deepseek-ai/dsh-headless in place of @deepseek-ai/dsh-web-app.
+# The rows below are copies of the non-UI rows of profiles/desktop/cordis.patch.yml
+# (2026-12-02); re-copy them when that file changes. Left out on purpose:
+#   - ui-* rows: the web client is not mounted headless;
+#   - sandbox-policy: the desktop row grants ~/.docker/buildx; manos keeps the headless bundle's
+#     row so writes stay inside the task repo (workspace-write, --permission-mode in config.toml).
+# The API key comes from $DSH_HOME/.env (LLAMACPP_LOCAL_API_KEY); no secret lives here.
+
+# Basalt provider and default model (desktop rows llm-pi-ai/basalt-local and agent-default-model).
+- id: llm-pi-ai
+  config:
+    providers:
+      basalt-local:
+        displayName: basalt-local
+        apiKeyEnv: LLAMACPP_LOCAL_API_KEY
+        api: openai-completions
+        baseURL: http://127.0.0.1:8093/v1
+        streamIdleTimeoutMs: 900000
+        compat:
+          supportsReasoningEffort: true
+        models:
+          - id: inkling-2-mini-basalt
+            name: "Inkling 2 Mini NVFP4 · Basalt 128K"
+            contextWindow: 131072
+            maxTokens: 126976
+            input: [ text, image ]
+            reasoningEfforts:
+              off: none
+              low: low
+              medium: medium
+              high: high
+              xhigh: xhigh
+- id: agent-default-model
+  config:
+    provider: basalt-local
+    model: inkling-2-mini-basalt
+    reasoningEffort: medium
+
+# ---- desktop rows (verbatim except tool-web.search) ----
+# (workspace-dependencies, skill-office and product-analytics are web-app rows that the
+# headless composition does not have, so their desktop `disabled`/`enabled: false` rows are
+# omitted; session-telemetry-otel stays DISABLED unless DSH_TELEMETRY_MODE is set.)
+# Clock context, as in the production web profile (dsh-time-context): the zone comes from the browser
+# request when present, America/Bogota otherwise; one reading at most every 15 minutes.
+- insert:
+    - id: time-context
+      name: '@deepseek-ai/dsh-time-context'
+      config:
+        timeZone: America/Bogota
+        refreshIntervalMs: 900000
+    # 2026-11-07: biblioteca (work-library) MCP server, Phase 4. stdio python3 server
+    # (stdlib only) answering library_search / library_open from data/library.db.
+    # No env vars: the client scrubs DSH_* and the server reads none.
+    - id: mcp-biblioteca
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: biblioteca
+        transport: stdio
+        command: /usr/bin/python3
+        args: [ '/home/jkzero/biblioteca/src/library_server.py' ]
+        cwd: /home/jkzero/biblioteca
+        toolCallTimeoutMs: 10000
+# free-search engine settings: same keys as the production web profile, but the provider DIFFERS (desktop bing, production ddg; bundle default is bing / zh-CN).
+# Patch semantics replace the whole row config: keep all keys.
+- id: web-search-free
+  config:
+    # 2026-10-16: ddg, same as the production web profile. Bing's redirect URLs (bing.com/ck/a?...) cost 1688 tokens
+    # for 8 sources vs 247 for direct URLs (sessions ed68c8f7 / d5a7e771). On 2026-10-13 ddg timed out from this
+    # network (html./lite.) and the plugin's fixed 30 s chain budget (lib/index.js:1959) expired; bing was the fix then.
+    provider: ddg
+    region: us-en
+    bingMarket: en-US
+    lang: en
+# Built-in DeepSeek search needs DEEPSEEK_API_KEY, which this install doesn't have; web_search
+# is served by dsh-free-search (web.searchProvider: ddg), so the keyed provider is disabled.
+- id: web-search-deepseek
+  disabled: true
+# dsh-output-cap truncates tool output irreversibly before recall can store it; recall caps
+# reversibly (>8192 chars, recoverable with `recall`). Disabled for parity with production.
+- id: output-cap
+  disabled: true
+# Page reading (desktop only): the shared standard-light preset sets tool-web fetch: false and free-search's
+# tools return snippets only, so the model scraped pages with curl and answered from <1 KB fragments.
+# Re-enable the host tool-web row (disabled by the web-app bundle) with fetch only; web_search stays in the preset.
+- id: tool-web
+  disabled: false
+  config:
+    # manos change (not in the desktop row): this row plays the standard-light preset's tool-web row
+    # (search on, fetch off, searchTimeoutMs 60000), because headless selects no preset (see the
+    # standard-light section at the end). web_fetch comes from the root web-fetch-focus row there; a
+    # second web_fetch registered here would be a duplicate in the same scope and fail at load.
+    search: true
+    fetch: false
+    searchTimeoutMs: 60000
+    fetchTimeoutMs: 60000
+    # Text cap on the converted page (tool-web fix 42a098b5a6, linux-port; without it the cap cuts raw HTML).
+    # 20k chars of text = ~5.5-7k tokens (measured 2026-10-13); covers both rock pages' answers (12.5k, 16.9k).
+    # 2026-10-15 scan: a GitHub discussions listing page (25 items) needs ~32-37k chars; 20k showed 12 of 25 (40000 then).
+    # 2026-10-16: 12000. A 40000-char es.wikipedia page cost 13,327 tokens and its answer was already in the search
+    # results (session ed68c8f7); web_fetch takes only a url, so a cut page cannot be continued, only replaced.
+    fetchMaxOutputChars: 12000
+    # Raw HTML converted per fetch (tool-web 1ca2bc3161). GitHub discussion #8411 is 283,576 raw chars with its last
+    # comment at raw 226k: 500,000 (= web-fetch-http maxBodyChars) returns the whole thread (15,410 text chars < 20k cap).
+    # 2026-10-15 scan: GitHub listing pages are ~460-510k raw; at 500k pages lost their last item (W1 #3475 #3500 #3525).
+    # TEMPORARY for the scan; revert decided at the pause (backup bak-pre-source800k-scan-20261015).
+    fetchMaxSourceChars: 800000
+# Base prompt diet (desktop only; the shared preset is untouched): host rows whose tools/skills were never
+# used in 60 desktop + production sessions. Plan mode and ask_user_question stay (needed for coding work).
+- id: tool-working-directory
+  disabled: true
+# web_fetch is bounded by tool-web's text cap; dsh-recall's 8192 head+tail arrival cut must not split it
+# (needs dsh-recall with capExemptTools, local-llm-lab ce2df4a; older copies ignore this config).
+- id: recall
+  config:
+    # 2026-11-18 audit F3: recall's own results must not be capped either (dsh-recall c0acaea also hardcodes this).
+    # job_output stays capped: its capped copy points at the original seq, which recall returns in full.
+    capExemptTools: [ web_fetch, recall ]
+# GitHub pages put the content after ~150-180k raw chars (navigation/scripts first); the provider's default
+# maxBodyChars 100000 cut every GitHub page before it (2026-10-13, discussions/8411: post at raw ~180.6k).
+# tool-web still bounds the raw input at 200k (MAX_FETCH_SOURCE_CHARS) and the text at fetchMaxOutputChars 20000.
+- id: web-fetch-http
+  config:
+    # TEMPORARY for the 2026-10-15 scan (matches tool-web fetchMaxSourceChars 800000).
+    maxBodyChars: 800000
+# Desktop-only research preset with a tool allowlist (agent-preset toolFilter, linux-port 7a05c3ff93).
+- insert:
+    - id: preset-investigacion
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: investigacion
+        name: Investigación (solo web + read/write)
+        description: Solo web_search, web_fetch, read, write y edit (más recall para
+          checkpoints). Sin bash ni advanced_search/platform_search.
+        order: 5
+        # recall/recall_index stay visible: compaction checkpoints tell the model to use them to restore removed content.
+        # edit stays: write only creates or fully replaces a file (tool-fs write.ts:75); appending = edit (edit.ts:87).
+        toolFilter:
+          allow: [ web_search, web_fetch, read, write, edit, recall, recall_index ]
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: You are a research agent powered by the {{model}} model.
+              suffix: "When an answer uses web_search or web_fetch results, every number, date
+                and proper name in it must come from that tool output. If you
+                add anything from your own knowledge, mark it inline as (sin
+                fuente). If you stop before covering everything (pagination,
+                search limits, time), say exactly what you covered and what you
+                did not; never call a search complete unless you reached the
+                end. Do not use tools or write files the task excluded; if the
+                allowed tools cannot do it, stop and say so. To add to an
+                existing file, use edit (replace its last unique line with that
+                line plus the new text); never rewrite a whole file from memory.
+                If a tool fails twice with the same error, stop using it for
+                this task and report the failure instead of retrying."
+          - id: agent-instructions
+            name: '@deepseek-ai/dsh-agent-instructions'
+            config:
+              maxBytes: 65536
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+          # web_search lives in the preset (as in standard-light: search on, fetch off); web_fetch comes from the host
+          # tool-web row (fetch only, 20k text cap, 500k source bound).
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: false
+              searchTimeoutMs: 60000
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-select
+                name: dsh-compaction-select
+                config:
+                  maxTokens: 8192
+                  outputReserveTokens: 2048
+                  safetyMarginTokens: 6144
+                  compactionRetries: 2
+
+# ---- standard-light, replicated at root (manos, 2026-12-02) ----
+# The desktop's model-facing rows come from the agent-preset registry default (web-app bundle,
+# packages/bundle/web-app/cordis.patch.yml:630) = standard-light (dsh-preset-standard-light/cordis.patch.yml,
+# row preset-standard-light). The headless bundle composes no preset roster, so the preset rows sit inert
+# here and the model gets the root rows. These rows make the root match standard-light's plugins:
+#   persona            -> system-prompt personaPrefix/personaSuffix (the desktop suffix is the Electron
+#                         branch of the preset's !!js; headless is not Electron, so it is copied as text)
+#   compaction group   -> compaction-select at root in place of compaction-basic (same config)
+#   tool-web           -> host tool-web row above (search only)
+#   web-fetch-focus    -> root row below (same config)
+#   planning, tool-ask-user -> not applicable headless (need a user to switch modes / answer)
+#   not in standard-light -> goal, subagent, agent-team and workflow rows disabled below
+# Re-copy when dsh-preset-standard-light/cordis.patch.yml changes.
+- id: system-prompt
+  config:
+    personaPrefix: You are a coding agent powered by the {{model}} model.
+    personaSuffix: 'INKLING PROFILE (rules that come from failures seen in Inkling sessions; ledger in ~/local-llm-lab/rules/LEDGER.md): I1) Before trusting a count or a search over a log, check whether your own commands or the task text can be the match, and filter to the record type that matters before counting.'
+- id: compaction-basic
+  disabled: true
+- insert:
+    - id: compaction-select
+      name: dsh-compaction-select
+      config:
+        maxTokens: 8192
+        outputReserveTokens: 2048
+        safetyMarginTokens: 6144
+        compactionRetries: 2
+    - id: web-fetch-focus
+      name: dsh-preset-standard-light/lib/web-fetch-focus.mjs
+      config:
+        budgetTokens: 1200
+        skimBudgetTokens: 1600
+        fallbackTokens: 3000
+        charsPerToken: 3.5
+        timeoutMs: 20000
+        maxSourceChars: 800000
+- id: goal
+  disabled: true
+- id: goal-round-driver
+  disabled: true
+- id: command-goal
+  disabled: true
+- id: tool-goal
+  disabled: true
+- id: subagent
+  disabled: true
+- id: agent-team
+  disabled: true
+- id: tool-agent-team
+  disabled: true
+- id: subagent-spawn-in-process
+  disabled: true
+- id: subagent-fork-in-process
+  disabled: true
+- id: tool-subagent-control
+  disabled: true
+- id: tool-subagent
+  disabled: true
+- id: tool-subagent-fork
+  disabled: true
+- id: ptc-runtime
+  disabled: true
+- id: workflow-ptc
+  disabled: true
+- id: tool-workflow
+  disabled: true
