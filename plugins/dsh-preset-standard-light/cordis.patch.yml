@@ -318,7 +318,7 @@
               maxSourceChars: 800000
 - id: agent-preset-registry
   config:
-    default: standard-light
+    default: standard-light-qwen4
 # HTML bound per fetch for web_fetch with focus: 800000 chars, as the desktop patch sets. The provider default
 # (100000) cut colombiavisible's band list, which starts at raw char 111,386. Patch semantics replace the whole row config.
 - id: web-fetch-http

@@ -13,3 +13,10 @@
             model: inkling-2-mini-basalt
             tilePx: 40
             extraTokens: 3
+          # Basalt Qwen4-35B-A3B NVFP4: Basalt's fit_size (Qwen's smart_resize, src/vision/preprocess.cpp:62-103) on
+          # 16 px patches merged 2x2, 64..16,384 merged tokens (vision_geometry.hpp:14), plus <|vision_start|> and
+          # <|vision_end|> (2); matches measured prompt-token deltas (notes/2026-12-04-qwen4-basalt.md).
+          - provider: basalt-qwen4
+            model: qwen4-35b-a3b-nvfp4
+            smartResize: { patch: 16, merge: 2, minTokens: 64, maxTokens: 16384 }
+            extraTokens: 2
