@@ -185,3 +185,24 @@ Condition met (marker 3/3 in both arms; gen t/s above the IQ4_XS pack on every w
 
 ### Step 8 — stop
 No basalt process left (harness stopped the last run); 8092-8094 free; VRAM 13 MiB. Committing this file only.
+
+# Day-to-day wiring (NVFP4 + DFlash 2)
+### Step 1 — ~/bin/manifiestate_qwen4 — written
+- Mirrors manifiestate_basalt (refuses if 8092/8093/8094 listen, waits VRAM < 500, setsid nohup, ready = "weights  loaded" + /v1/models with key via stdin header, PID → ~/.local/state/llmstack/qwen4.pid, log ~/logs/qwen4_basalt_<stamp>.log, then tail -f).
+- Flags = step-4 dflash2 config; alias changed to qwen4-35b-a3b-nvfp4 (= the dsh model id, as Inkling's alias = its id).
+### Step 2 — chao backed up to ~/bin/chao.bak-20261204 (in progress)
+- Process tree under manifiestate_qwen4: listener `python -m serve.server` (session leader, holds :8094) → engine child `bin/basalt --serve` (own pgid, same session) which holds the VRAM (15,344 MiB).
+### Step 2 — chao — done
+- Added `descendants()` + `stop_port NAME PORT` (listener + all descendants: SIGTERM, up to 15 s, then SIGKILL) and `stop_port qwen4 8094` after the 8093 line. Existing `stop()` and its four calls (dsh, 8092, 8093, imgproxy) unchanged. 8093 left as is: it already does SIGTERM → wait ≤60 s → SIGKILL, and Inkling's v0.6.0 server exits on SIGTERM.
+- Test: chao → `qwen4 stopped (pids 66545 66574 )` in 3.3 s, no SIGKILL needed (with the engine child signalled directly, both exit); 8094 closed, VRAM 13 MiB. chao also stopped imgproxy (existing behaviour); restarted it with `systemctl --user start imgproxy.service` (it is a user service) → active, :8091 back.
+### Step 4 — smoke test — done (server started with manifiestate_qwen4 at 15:09:05, log ~/logs/qwen4_basalt_20261204_150905.log)
+- Launcher printed `Qwen4 ready on :8094 (pid 66545): [server] weights  loaded, ctx=131072 images=on` after ~27 s. /v1/models → ['qwen4-35b-a3b-nvfp4'].
+- Text via http://127.0.0.1:8094/v1, model qwen4-35b-a3b-nvfp4: "Canberra" (correct), 154.6 t/s, DFlash 2 15/20.
+- Image (64x64 red PNG data URI) same baseURL: "Red" (correct), prompt 98 tokens.
+- Reasoning effort via /apply-template: none→off (+`<think></think>`), off→off, low→low, medium→high, high→high, xhigh→xhigh, max→xhigh. Template set = {xhigh, high, low, off}. `reasoning_effort: "off"` in a chat request: answer "4", 0 reasoning chars.
+- Image tokens (prompt_tokens minus the 30-token text-only baseline, reasoning off): 640x480 → 302; 1920x1080 → 2042. Inkling's plugin rule ceil(w/40)·ceil(h/40)+3 gives 195 and 1299 → **differs** (Qwen4 ~1.55x). Fits Qwen's resize: round(w/32)·round(h/32)+2 (20·15+2 = 302; 60·34+2 = 2042, 1080/32 = 33.75 → 34). Plugin not edited.
+### Step 3 — dsh desktop profile — done
+- Backup: ~/.local/share/deepseek-harness/profiles/desktop/cordis.patch.yml.pre_qwen4. Added provider `basalt-qwen4` after basalt-local (pure insertion, 22 lines; no existing line changed): copied from basalt-local (apiKeyEnv LLAMACPP_LOCAL_API_KEY, api openai-completions, streamIdleTimeoutMs 900000, compat.supportsReasoningEffort true), baseURL http://127.0.0.1:8094/v1 — direct, because basalt-local goes direct to 8093 (not via imgproxy). Model `qwen4-35b-a3b-nvfp4`, "Qwen4 35B-A3B NVFP4 · Basalt 128K", 131072 / 126976, input [text, image], reasoningEfforts {off: "off", low: low, high: high, xhigh: xhigh} (the template's set; value "off" quoted because PyYAML 1.1 reads bare off as false).
+- `python3 -c "import yaml;yaml.safe_load(open(PATH))"` → ConstructorError on the pre-existing `!!js` tag (line 222; the backup fails the same way at line 200) — not from this edit. Validated instead with PyYAML SafeLoader + a !!js constructor (OK) and with dsh's own parser, node yaml 2.9.0 with a !!js custom tag (0 errors, 0 warnings; efforts {"off":"off","low":"low","high":"high","xhigh":"xhigh"}; basalt-local unchanged). Default model stays basalt-local / inkling-2-mini-basalt.
+- dsh-image-pricing: has per-route rules (basalt-local: tilePx 40, extraTokens 3). Qwen4 differs (step 4 numbers: 302 vs 195 at 640x480, 2042 vs 1299 at 1920x1080); a Qwen4 route would be ~ tilePx 32 + 2, but with Qwen's round-to-nearest resize where the plugin uses ceil (they differ when a side's remainder is < 16 px, e.g. 1000 px: 31 vs 32 tiles). Plugin NOT edited; with no route, dsh's meter undercounts Qwen4 images (~60 tokens each).
+### Step 5 — commit (this file only)
