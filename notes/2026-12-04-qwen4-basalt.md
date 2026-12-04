@@ -123,3 +123,65 @@ Other per-run figures:
 6. Converter warns self-converted packs are "significantly slower than the official .basalt files".
 - Step 13: committing this file only.
 - Step 13: commit.
+
+# Continuation (same day): official NVFP4 Basalt pack (jesdga/Qwen4-35B-A3B-Basalt)
+### Step 1 — #1263 in clone
+- HEAD afcf2367 (qwen4-local); `git merge-base --is-ancestor 052c8070 HEAD` → yes (#1263 merge commit). Step 1 done.
+### Step 2 — STOPPED before download (sha mismatch would be certain)
+- Expected sha256 964a0e43…e3f4 is the pack's FIRST revision (c0bba5d2, 2026-12-04 10:02Z, 45,373,376,162 B). Revisions since:
+  48ac2749 (12:30Z, Apache-2.0 in pack metadata) 45,373,384,493 B sha 1352133c…d625;
+  85d2c860 = current main (12:50Z, "with RadixArk's DFlash 2 drafter") 46,176,601,478 B sha **40f7b2c0449eef1bc0d4002776a88d307df57a3ed9e11b0bddf198e9a153dee9** (README states the same).
+- README: needs Basalt 0.7.0 or later ("main until 0.7.0 is out"); DFlash 2 is the default drafter on one card, `--drafter mtp` for MTP.
+- `hf download` without --revision fetches main → would not equal 964a…; nothing downloaded. Waiting for Juan's choice.
+- Juan's decision: option 1 — current main (sha 40f7b2c0…, verified against HF LFS hash). Step 4: full set (3 marker + 3 novel + 3 structured) with --drafter mtp AND with --drafter dflash2 (default), fresh restart each run. Step 6 skipped.
+### Step 2 — download (in progress)
+- Harness: run_basalt.py gained STRUCTURED=1 (third request per start: prompts/structured.txt, a 10-field JSON object, max_tokens 1500) and wider load-line capture; summarize_basalt.py prints structured gen/acc/JSON validity and per-workload acceptance medians.
+- 16 GB residency: docs say defaults (`--expert-cache auto` with the shipped profile, `--vram-reserve-mib 700`); qwen4-35b-a3b.md: on a 5060 Ti alone drafting/images/tools all run. → no residency flags.
+- NVFP4 flags: `--alias qwen4-35b-a3b-basalt --max-context 131072 --kv int8 --reasoning-effort medium --answer-room 0 --fit-max-tokens --vision dynamic --max-running 1 --host 0.0.0.0 --port 8094 --api-key-file … --drafter {mtp|dflash2}`; no --spec (each drafter takes the pack's default window), no --expert-profile (pack keys 40x256 → shipped profile auto).
+- Download exit 0: ~/engines/basalt-qwen4/models/Qwen4-35B-A3B-NVFP4.basalt 46,176,601,478 B; `sha256sum` = 40f7b2c0449eef1bc0d4002776a88d307df57a3ed9e11b0bddf198e9a153dee9 = HF LFS oid / README → **match**. df 105G avail. Step 2 done.
+### Step 3 — load (in progress)
+- Load (--drafter mtp, flags above) OK in 30 s. Server log ~/engines/basalt-qwen4/logs/serve_nvfp4_mtp_load1.log, engine log ~/.cache/basalt/c574944cd5f5af22/engine.log.
+  - `loaded 19.7GiB 21.0s cuda0=13.8GiB ram=5.9GiB`; header `drafter=mtp spec=8 vision=gpu0`; `weights loaded, ctx=131072 images=on`; video on (FFmpeg 8).
+  - Experts: `expert cache auto: 12.53 GiB free, 700 MiB reserved (+229 MiB draft head, +169 MiB) -> 6954 slots`, pre-filled from qwen4exp-40x256.prof → **6,954 of 10,240 experts (67.9%) in VRAM**; the full 17.34 GiB expert set page-locked in RAM (swap complement) + 947 MiB checkpoint pool.
+  - MTP: `mtp: draft layer loaded, 423 MiB of VRAM`, draft head over 106,568 tokens (221 MiB).
+  - VRAM 15,295 used / 556 free. Host RAM used 7.6 → 31.9 GB (+~24.3 GB); engine RSS 24.6 GB; swap 0.
+  - Vision check: 64x64 solid red PNG → "Red" (correct), tg 151.7 t/s acc 72%.
+### Step 5 — tool call (same launch) — done
+- Request: one tool get_time(city), "What time is it right now in Tokyo? Use the tool." → **structured tool_calls**: content null, `tool_calls[0] = {type: function, name: get_time, arguments: "{\"city\": \"Tokyo\"}"}`, finish_reason `tool_calls`, 42 tokens at 160.2 t/s (MTP 27/37). Raw: ~/bench/qwen4/toolcall_nvfp4_mtp.json.
+- Server stopped (SIGTERM, exited within 15 s).
+### Step 3 — done. Step 6 skipped (Juan).
+- 14:53:45 step4 nv_mtp run1 done
+- 14:56:04 step4 nv_dflash2 run1 done
+- 14:58:18 step4 nv_mtp run2 done
+- 15:00:32 step4 nv_dflash2 run2 done
+- 15:02:48 step4 nv_mtp run3 done
+- 15:05:06 step4 nv_dflash2 run3 done
+
+## Step 4 results — NVFP4 pack, both drafters (one fresh start per run; each start: marker, novel N, structured)
+Structured = prompts/structured.txt (10-field JSON object, max_tokens 1500); all 6 structured answers parsed as JSON with exactly 10 fields.
+Both arms log `spec=8`; runs alternated mtp/dflash2 to spread drift. Novel run1 hit max_tokens 1500 (finish length) in both arms; t/s still valid.
+
+| model / pack | marker answers | marker pp t/s | marker gen t/s | marker wall s | novel gen t/s | structured gen t/s | draft acceptance median (marker / novel / structured) | VRAM free MiB (load / under load) | RAM used (before → loaded) |
+|---|---|---|---|---|---|---|---|---|---|
+| Inkling 2 Mini (today, reused) | 3/3 | **3146** | **110.4** | **12.23** | **82.4** | — | 71 / 50 / — % (DSpark) | 910 / 274-346 | ~7.2 → ~18.9 GB (+11.6) |
+| Qwen4 UD-IQ4_XS GGUF pack (today, reused) | 3/3 | **2920** | **95.7** | **10.94** | **101.6** | — | none (no drafter) | 644 / 812-814 | ~7.3 → ~28.9 GB (+21.6) |
+| Qwen4 NVFP4, --drafter mtp | 6, 6, 6 (3/3) | 3519, 3515, 3489 (**3515**) | 215.6, 183.3, 178.4 (**183.3**) | 7.97, 7.56, 6.86 (**7.56**) | 143.8, 141.3, 147.8 (**143.8**) | 167.5, 168.4, 162.9 (**167.5**) | 74 / 55 / 75 % (runs: 74,73,77 / 54,55,57 / 80,75,71) | 556 / 812-814 | ~7.6 → ~32.4 GB (+24.8; RSS 24.6 GB) |
+| Qwen4 NVFP4, --drafter dflash2 (default) | 6, 6, 6 (3/3) | 3540, 3500, 3476 (**3500**) | 224.0, 215.7, 231.7 (**224.0**) | 7.80, 7.78, 7.33 (**7.78**) | 145.6, 123.7, 156.4 (**145.6**) | 182.5, 179.9, 160.5 (**179.9**) | 81 / 64 / 68 % (runs: 81,81,92 / 64,53,67 / 75,68,68) | 444 / 802-814 | ~7.6 → ~32.2 GB (+24.6; RSS 24.5 GB) |
+
+Tokens per verify window (dl): mtp marker 2.9-3.7, novel 1.6-1.7, structured 2.3-2.4; dflash2 marker 4.1-4.8, novel 1.6-2.1, structured 2.8-3.2.
+Expert cache hit: 91.5-99.1% (both arms), pcie 0.0%. Load 25-26 s. Swap 0 and VmSwap 0 every run. Stop: server logs "stopped" but process needs SIGKILL after the harness's 90 s wait (as with the IQ4_XS pack); VRAM back to 13 MiB each time.
+Raw: ~/bench/qwen4/basalt_nv_mtp/, basalt_nv_dflash2/.
+
+Winner per workload:
+- **Marker (long prompt, reasoning + short answer): DFlash 2** — 224.0 vs 183.3 t/s (+22%), acceptance 81 vs 74%, every DFlash 2 run above every MTP run except MTP run1 (215.6). Wall time equal (7.8 vs 7.6 s; it depends on reasoning length).
+- **Novel prose: tie** — 145.6 vs 143.8 t/s (+1%); DFlash 2 spread is wide (123.7-156.4) vs MTP 141.3-147.8. Higher DFlash 2 acceptance (64 vs 55%) does not turn into speed here.
+- **Structured JSON: DFlash 2, narrowly** — 179.9 vs 167.5 t/s (+7%); ranges overlap (160.5-182.5 vs 162.9-168.4); acceptance per draft lower (68 vs 75%) but more tokens per window (2.8-3.2 vs 2.3-2.4). Short outputs (166-324 tokens), small n.
+- Overall: DFlash 2 (the pack's default) wins or ties everywhere on this card; keep the default.
+
+vs the other rows: NVFP4 (either drafter) marker gen ~1.9-2.3x the IQ4_XS pack and ~1.7-2.0x Inkling; novel gen ~1.4x IQ4_XS and ~1.75x Inkling; prefill 3,500 vs 2,920 (IQ4_XS) and 3,146 (Inkling, different tokenizer). Cost: ~24.6-24.8 GB host RAM held (vs Inkling ~11.6), 46.2 GB pack.
+
+### Step 7 — delete IQ4_XS — done
+Condition met (marker 3/3 in both arms; gen t/s above the IQ4_XS pack on every workload). Deleted: ~/engines/basalt-qwen4/models/Qwen4-35B-A3B-UD-IQ4_XS.basalt (32.7 GB), ~/models/Qwen4-35B-A3B/UD-IQ4_XS (30G), then ~/models/Qwen4-35B-A3B (only .cache hf locks/metadata and .dl_{q4,q6,iq4xs}.log were left). df: 281G used / 165G avail (63%); freed ~60 GB.
+
+### Step 8 — stop
+No basalt process left (harness stopped the last run); 8092-8094 free; VRAM 13 MiB. Committing this file only.
