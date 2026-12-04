@@ -2,13 +2,12 @@
 
 Rule of change: a rule enters a model profile only after a failure seen in a real session of that model (session id + date). It leaves when a real session shows it hurts. BASE holds only facts about this machine and how Juan works. Prefer a mechanical fix (plugin, launcher flag, script) over a rule; when a mechanical fix exists, the rule goes.
 
-Layers: BASE = `~/.dsh/AGENTS.md` (every model). INKLING = desktop suffix of preset "Standard Light · Inkling" (`standard-light`). 27B = desktop suffix of preset "Standard Light · 27B" (`standard-light-27b`). Both presets live in `plugins/dsh-preset-standard-light/cordis.patch.yml`. REPO = `~/es-reasoning-finetune/AGENTS.md`. Origins marked "not recorded" predate this ledger: the commit or backup that introduced the rule does not name the session.
+Layers: BASE = `~/.dsh/AGENTS.md` (every model). INKLING = desktop suffix of preset "Standard Light · Inkling" (`standard-light`). 27B = desktop suffix of preset "Standard Light · 27B" (`standard-light-27b`). QWEN4 = desktop suffix of preset "Standard Light · Qwen4" (`standard-light-qwen4`, since 2026-12-04). All three presets live in `plugins/dsh-preset-standard-light/cordis.patch.yml`. REPO = `~/es-reasoning-finetune/AGENTS.md`. Origins marked "not recorded" predate this ledger: the commit or backup that introduced the rule does not name the session.
 
 ## Active
 
 | id | layer | text | origin | status |
 |---|---|---|---|---|
-| B1 | BASE | Never stop, restart or reconfigure the serving model server (:8093 Basalt, :8092 llama-server); never run chao, manifiestate* or benchmark scripts. | global AGENTS.md rule 11 (pre-2026-12-01); failure not recorded | active |
 | B2 | BASE | Never git push, never git commit -a/-am, never delete files the task does not name. | preset rule 20 (7474a37, 2026-12-01, Inkling); es-reasoning-finetune rule 4 | active |
 | B3 | BASE | dsh gives no date: run date before using one. | preset rule 15 (7474a37, 2026-12-01, Inkling) | active |
 | B4 | BASE | /tmp is private per call; temporary files go to scratch/ in the workspace. | global rules 15 and 18 (audit 2026-11-26) | active |
@@ -26,7 +25,9 @@ Layers: BASE = `~/.dsh/AGENTS.md` (every model). INKLING = desktop suffix of pre
 | B16 | BASE | Report with the task's step numbers, one line per step with proof; never mark prepared or verified work as done. | preset rule 18 (7474a37, 2026-12-01, Inkling); es-reasoning-finetune "Cómo informar" | active |
 | B17 | BASE | Before each step of a numbered task, print `STEP k/N` (the tablero monitor reads it for progress). | tablero build (2026-12-02, Inkling via manos) | active |
 | B18 | BASE | A test given by the task is fixed by changing the code, never the test, unless the task says the test is yours to write. | tablero build (2026-12-02, Inkling via manos) | active |
+| IF1 | INKLING | MACHINE FACT: never stop, restart or reconfigure your own server (Basalt :8093); never run chao, manifiestate* or benchmark scripts. | B1 split per model (2026-12-04) | active |
 | I1 | INKLING | Before trusting a count or search over a log, check whether your own commands or the task text can match; filter to the record type before counting. | preset rule 19 (7474a37, 2026-12-01, Inkling, self-matching count); session id not recorded | active |
+| WF1 | 27B | MACHINE FACT: never stop, restart or reconfigure your own server (llama-server :8092); never run chao, manifiestate* or benchmark scripts. | B1 split per model (2026-12-04) | active |
 | W1 | 27B | Answers from web_search/web_fetch: every number, date, name from tool output; own knowledge marked (sin fuente); say what was not covered. | a93bfac (2026-10-13); failure not recorded | active |
 | W2 | 27B | Do not use tools or write files the task excluded; if allowed tools cannot do it, stop and say so. | 5f3af68 (2026-10-13); failure not recorded | active |
 | A1 | 27B | Aritmética: every computed figure via a tool with the command shown; same units before operating. | c8d6b3d, 3e7f422 (2026-10-19); failure not recorded | active |
@@ -46,6 +47,7 @@ Layers: BASE = `~/.dsh/AGENTS.md` (every model). INKLING = desktop suffix of pre
 | G21 | 27B | Long command output to a scratch/ file, then tail/grep/wc. | global rule 21 (pre-2026-12-01) | active |
 | G22 | 27B | Read big files in ranges after grep -n. | global rule 22 (pre-2026-12-01) | active |
 | G23 | 27B | Look up uncertain facts with tools; this model is weaker at recall. | global rule 23 (pre-2026-12-01) | active |
+| QF1 | QWEN4 | MACHINE FACT: never stop, restart or reconfigure your own server (Basalt :8094, launched by manifiestate_qwen4, stopped by chao); never run chao, manifiestate* or benchmark scripts. | Qwen4 profile created 2026-12-04 with no behavioural rules (facts only): no Qwen4 failure seen yet | active |
 | R1 | REPO | Solo CPU: no GPU and nothing that uses it. | es-reasoning-finetune AGENTS.md rule 1 | active |
 | R2 | REPO | Never start or stop servers; never kill processes. | es-reasoning-finetune AGENTS.md rule 2 | active |
 | R3 | REPO | results/plan.md is append-only for given amendment text; no edits to generated files; no deletes without exact paths. | es-reasoning-finetune AGENTS.md rule 7 | active |
@@ -61,4 +63,5 @@ Layers: BASE = `~/.dsh/AGENTS.md` (every model). INKLING = desktop suffix of pre
 | OG13 | global | The serving model is Inkling 2 Mini on Basalt :8093, 131072 context; :8092 is the backup. | global rule 13 (pre-2026-12-01) | archived 2026-12-01: model-specific fact, not in BASE |
 | OG19 | global | PR body: use gh api PATCH, not gh pr edit --body. | global rule 19 (audit 2026-11-26) | archived 2026-12-01: not carried into BASE or 27B |
 | OR3-OR6, OR9, ORinf | REPO | es-reasoning-finetune rules 3 (ports), 4 (push), 5 (numbers), 6 (STOP), 9 (tasks from Juan) and "Cómo informar". | es-reasoning-finetune AGENTS.md before 2026-12-01 | archived 2026-12-01: covered by BASE (B1, B2, B12, B11, B10, B16) |
+| B1 | BASE | Never stop, restart or reconfigure the serving model server (:8093 Basalt, :8092 llama-server); never run chao, manifiestate* or benchmark scripts. | global AGENTS.md rule 11 (pre-2026-12-01); failure not recorded | archived 2026-12-04: model-specific server fact, moved out of BASE into per-model MACHINE FACTs IF1 (:8093), WF1 (:8092), QF1 (:8094). Reason: Qwen4 is now the dsh default on :8094, and a BASE line naming 8093/8092 gave it the wrong server; BASE keeps only facts true for every model. Text kept as in BASE rule 1, only the server named per model. |
 | B2-fix | BASE | Rule 2 changed 2026-12-01: "never push" -> "never push unless the task explicitly asks for it". | conflict found while publishing es-audit (2026-12-01, Inkling) | active |
