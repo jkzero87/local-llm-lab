@@ -219,7 +219,7 @@
       config:
         id: standard-light-qwen4
         name: Standard Light · Qwen4
-        description: Sin workflow, subagents, ralph ni goals. Compactación por reserva, ventana - 2048 - 6144 (57.344 en 65K), resumen 8192.
+        description: Sin workflow, subagents, ralph ni goals. Compactación por reserva, ventana - 2048 - 14336 (77.824 en 92K), resumen 8192.
         order: 6
         plugins:
           - id: persona
@@ -282,11 +282,11 @@
                 name: dsh-compaction-select
                 config:
                   maxTokens: 8192
-                  # Compact at contextWindow - 2048 - 6144 = 57,344 on 65K.
+                  # Compact at contextWindow - 2048 - 14336 = 77,824 on 92K (Basalt's measured ceiling, 2026-12-04).
                   # 2048 = observed p99 output per request; 6144 covers max
                   # output minus p99 plus the largest meter underestimate.
                   outputReserveTokens: 2048
-                  safetyMarginTokens: 6144
+                  safetyMarginTokens: 14336
                   compactionRetries: 2
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'

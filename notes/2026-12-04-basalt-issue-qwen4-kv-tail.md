@@ -54,6 +54,16 @@ A cold prompt of 122,385 tokens (max_tokens 8192) on a fresh start with the same
 A 4-bit KV shrinks the tail (1.43 GiB int8 -> 1.15 GiB k8v4 -> 0.86 GiB nvfp4/q4_0) but `auto` gives the saved VRAM to
 the experts (6,727-6,733 slots), so the KV still has no room. Only a fixed, smaller expert cache reaches the full context.
 
+### `/v1/status` does not report the reachable context
+`context.elastic_kv_ceiling` exists for qwen4exp but reads 131072 before and after every request. Measured with
+`--expert-cache auto` (fresh start each, one conversation, max_tokens 8192): totals 85,996 / 89,997 / 93,997 / 97,997
+all pass; at 98,096 cells the cache has lent 867 of its 869 tail slots, so the cold limit is ~98-102K, and a real
+agent session failed at 94,127. The field is off by 29-37K, so a client cannot size its window from it.
+
+### Alternative workaround: keep auto and cap the client window at the measured ceiling
+Keep `--expert-cache auto` (full speed) and declare the client's context window as the measured ceiling (here 94,208),
+compacting well before it (here at 77,824). No speed cost; the usable context drops from 131,072 to ~94K.
+
 ## Expected
 Either size the tail (or the auto cache) with the state, graph headroom and granularity the grow check uses, so
 "about 131072 cells fit" holds, or report at start the real reachable context.

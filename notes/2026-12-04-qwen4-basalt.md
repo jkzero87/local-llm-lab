@@ -294,3 +294,36 @@ k8v4, 0.86 GiB nvfp4/q4_0) but `auto` hands the saved VRAM to the experts (6,727
 **Decision:** no 4-bit KV passes 131K with auto, so the launcher is unchanged (`--expert-cache 6250`); choice between a
 fixed expert cache and a smaller dsh window left to Juan. Upstream report drafted, not posted:
 `notes/2026-12-04-basalt-issue-qwen4-kv-tail.md`. Qwen4 restarted with the launcher at 16:30 (ready on :8094).
+
+## Back to auto; dsh window at the measured ceiling (2026-12-04, 16:50-17:10)
+
+**Decision (Juan):** full speed (`--expert-cache auto`) and dsh compacts before Basalt's real ceiling.
+Launcher: `--expert-cache 6250` removed (backup `~/bin/manifiestate_qwen4.bak-20261204g`).
+
+**Ceiling, auto, launcher flags (DFlash 2 + vision loaded)**: one conversation per target, fresh restart (chao,
+imgproxy, manifiestate_qwen4) before each; prompt = research.py text cut to size with /tokenize; max_tokens 8192.
+
+| target | prompt | generated | total | finish | "no room" | cells backed (engine) | expert cache after | /v1/status ceiling before / after |
+|---|---|---|---|---|---|---|---|---|
+| 86,000 | 77,804 | 8,192 | 85,996 | length | no | 86,220 | 5,926 | 131072 / 131072 |
+| 90,000 | 81,805 | 8,192 | 89,997 | length | no | 90,112 | 5,903 | 131072 / 131072 |
+| 94,000 | 85,805 | 8,192 | 93,997 | length | no | 94,208 | 5,878 | 131072 / 131072 |
+| 98,000 | 89,805 | 8,192 | 97,997 | length | no | 98,096 | 5,856 | 131072 / 131072 |
+
+All four passed; the bracket found no failure. At 98,096 cells the cache had lent 867 of its 869 tail slots
+(6,723 -> 5,856), so the next 4,096-cell grow (~24 slots) cannot fit: the cold ceiling is between 98,096 and ~102K
+(inferred from the slot count, not measured). The 15:48 dsh session failed lower, at 94,127 (849 slots lent), with
+less VRAM free than a fresh start.
+
+**C = 94,208** (largest passing total 97,997 rounded down to 4096, the rule given). Note: 81 positions above the
+session failure at 94,127; the compaction point below is what keeps sessions clear of it.
+
+**/v1/status verdict:** `context.elastic_kv_ceiling` exists for qwen4exp but reads 131072 before and after every run;
+it does not match the measured failure points (94,127 in session; cold ~98-102K) within 4096: off by 29-37K. Not
+usable as the ceiling.
+
+**dsh:** `profiles/desktop/cordis.patch.yml` (backup `.pre_qwen4_window`): qwen4-35b-a3b-nvfp4 contextWindow 94208,
+maxTokens 90112, name "Qwen4 35B-A3B NVFP4 · Basalt 92K". Preset `standard-light-qwen4`: safetyMarginTokens 6144 ->
+14336 (outputReserveTokens 2048 kept). Trigger (dsh-compaction-select `lib/index.js:126`, reserve form):
+94,208 - 2,048 - 14,336 = **77,824 tokens**. Inkling and 27B presets unchanged (2048 + 6144).
+Restarted with manifiestate_qwen4 at 17:09, ready on :8094, expert cache auto (6,723 slots).
