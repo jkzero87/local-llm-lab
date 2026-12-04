@@ -267,3 +267,30 @@ VRAM free after: 814 MiB.
 
 **Kept.** `~/bin/manifiestate_qwen4` now passes `--expert-cache 6250` (backup `.bak-20261204c`); restarted, ready on
 :8094 at 16:00.
+
+## 4-bit KV vs fixed expert cache (2026-12-04, 16:05-16:30)
+
+**qwen4exp `--kv` in this clone (afcf2367):** the source wires `q4_0`, `nvfp4` (`load/qfn_run.cpp:197-198`), `k8v4`
+(`:199`) and `k8v5` (`:200`); none was refused at start. The docs still list int8/fp16 for Qwen4
+(`docs/models/qwen4-35b-a3b.md:55`; `docs/configuration/index.md:97` has no Qwen4 entry). PR #117 (`--exp kv_host=1`):
+not present (`git log --grep kv_host`: only bfe530ca, a HIP prefill switch; `kv_host` in src is only the
+`--kv-resident` byte counter; no `kv_host` key for `--exp`).
+
+**Tests** (launcher flags, `--expert-cache auto`, `--kv X`; long = `research.py` x7, 122,385 + max_tokens 8192; 3
+fresh-restart `run_basalt.py` runs each, arms `basalt_qwen4_kv_<X>`):
+
+| config | 131K | marker 6 | marker gen | prompt read | novel gen | marker hit | marker acc | VRAM free after load |
+|---|---|---|---|---|---|---|---|---|
+| auto + int8 (nv_dflash2, 3) | FAIL (refused cold; 94,127 in session) | 3/3 | 224.0 | 3,500 | 145.6 | 94.2% | 81% | 444 MiB |
+| 6250 + int8 (1) | PASS 131,064 cells | 1/1 | 183.4 | 2,651 | 128.8 | 91.6% | 75% | 1,242 MiB |
+| auto + k8v4 (3) | FAIL refused | 3/3 | 199.3 | 3,169 | 131.9 | 93.7% | 78% | 440 MiB |
+| auto + nvfp4 (3) | FAIL refused | 3/3 | 205.0 | 2,116 | 137.3 | 94.4% | 80% | 448 MiB |
+| auto + q4_0 (3) | FAIL refused | 2/3 (run1 answered 3) | 217.5 | 2,340 | 125.6 | 93.0% | 84% | 448 MiB |
+
+Refusal message, every FAIL row: `the KV pool has no room for this prompt (the KV pool has no room and no running slot
+to preempt)` (server log; the engine logs no reason). A 4-bit KV shrinks the elastic tail (1.43 GiB int8, 1.15 GiB
+k8v4, 0.86 GiB nvfp4/q4_0) but `auto` hands the saved VRAM to the experts (6,727-6,733 slots), so no room is gained.
+
+**Decision:** no 4-bit KV passes 131K with auto, so the launcher is unchanged (`--expert-cache 6250`); choice between a
+fixed expert cache and a smaller dsh window left to Juan. Upstream report drafted, not posted:
+`notes/2026-12-04-basalt-issue-qwen4-kv-tail.md`. Qwen4 restarted with the launcher at 16:30 (ready on :8094).
