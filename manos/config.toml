@@ -12,7 +12,7 @@ allowed_repos = [
 read_only_repos = [
   "~/deepseek-harness",
 ]
-basalt_url = "http://127.0.0.1:8093"
+basalt_url = "http://127.0.0.1:8094"
 # Read only to build the Authorization header; never printed.
 api_key_file = "~/.config/llama/api_key"
 report_cap_chars = 12000

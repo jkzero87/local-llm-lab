@@ -1,6 +1,6 @@
 # manos
 
-MCP server (stdio) that lets Claude in the Claude desktop app hand one task at a time to the local agent (dsh headless + Inkling 2 Mini on Basalt :8093) and verify the result.
+MCP server (stdio) that lets Claude in the Claude desktop app hand one task at a time to the local agent (dsh headless + Qwen4 35B-A3B NVFP4 on Basalt :8094) and verify the result.
 
 Tools: `stack_status`, `task_start(repo, prompt)`, `task_status(task_id)`, `task_report(task_id)`, `task_stop(task_id)`, `check(repo, command)`.
 

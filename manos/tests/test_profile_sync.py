@@ -13,12 +13,12 @@ def test_persona_suffix_matches_preset_electron_branch():
     preset_text = PRESET.read_text()
     overlay_text = OVERLAY.read_text()
 
-    m = re.search(r"process\.versions\.electron\s*\?\s*'(INKLING PROFILE[^']*)'", preset_text)
-    assert m, "could not find INKLING PROFILE string in the Electron branch of " + str(PRESET)
+    m = re.search(r"process\.versions\.electron\s*\?\s*'(QWEN4 PROFILE[^']*)'", preset_text)
+    assert m, "could not find QWEN4 PROFILE string in the Electron branch of " + str(PRESET)
     preset_profile = m.group(1)
 
-    m2 = re.search(r"personaSuffix:\s*'(INKLING PROFILE[^']*)'", overlay_text)
-    assert m2, "could not find personaSuffix starting with INKLING PROFILE in " + str(OVERLAY)
+    m2 = re.search(r"personaSuffix:\s*'(QWEN4 PROFILE[^']*)'", overlay_text)
+    assert m2, "could not find personaSuffix starting with QWEN4 PROFILE in " + str(OVERLAY)
     overlay_profile = m2.group(1)
 
     assert overlay_profile == preset_profile, MSG

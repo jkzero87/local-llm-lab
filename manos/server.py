@@ -83,7 +83,7 @@ def _repos() -> dict:
 mcp = MCPServer(
     name="manos",
     instructions=(
-        "manos hands coding tasks to Juan's local agent (dsh + Inkling 2 Mini on Basalt) and lets you verify the result. "
+        "manos hands coding tasks to Juan's local agent (dsh + Qwen4 35B-A3B on Basalt) and lets you verify the result. "
         "Flow: stack_status -> task_start(repo, prompt) -> task_wait (blocks up to 120 s, returns status, percent and ETA; repeat while running) -> task_final (or task_report for the full call log) -> verify with check. "
         "Only one task runs at a time. Repos must be in allowed_repos or read_only_repos; in a read-only repo the "
         "agent can read and run commands but cannot write files. The local model is small: give one concrete, "
