@@ -232,3 +232,38 @@ No basalt process left (harness stopped the last run); 8092-8094 free; VRAM 13 M
 ### Step 4 — stop — done
 - chao: `qwen4 stopped (pids 72134 72168 )`, imgproxy stopped → restarted (`systemctl --user start imgproxy.service`, active). 8094 closed after 1 s, VRAM 13 MiB, 8091 + 8097 listening, no basalt process.
 - Not committed per instruction: plugin lib/index.js + cordis.patch.yml changes (tracked in this repo) — committing only this notes file as asked.
+
+## KV pool room fix (2026-12-04, ~15:50-16:00)
+
+**Failure.** dsh session on :8094 (log `~/logs/qwen4_basalt_20261204_152631.log:278-280`): prompt 88,531 tokens
+(87,837 cached), 5,597 generated, `end=error`, "the KV pool had no room for this conversation to grow"; slot 0 stopped
+at 94,127 positions. Engine log: `KV pool: slot 0 waits at 94127 positions for room (elastic KV: +40 MiB of KV and state
+would pass the VRAM the pool may use (33 MiB left above the reserve and the window graphs' room))`. KV backed 94,208
+cells; expert cache 6,723 -> 5,874 slots; VRAM free 846 MiB (reserve 700).
+
+**Cause.** With `--expert-cache auto` the cache takes all VRAM above the 700 MiB reserve (509 MiB free after load). The
+KV then grows only into the cache's elastic tail: 869 slots, 1.43 GiB, sized from the KV bytes alone
+(`src/models/qwen4exp/load/cache_size.cpp:290-299`). The grow check compares against the card's real free VRAM less the
+reserve and the window-graph headroom (`src/models/qwen4exp/serve/kv.cpp:345-351`), so the tail ran out (849 of 869
+slots taken) at 94K of the 131,072-token context, although the start log said "about 131072 cells fit". The expert
+cache did give way; it had nothing more to lend. Upstream: no commit in this clone (afcf2367) names #899, #1003 or
+#1309; #874 (3a47e03f) and #1097 (2ffed704) are inkling2-only.
+
+**Knobs (supported).** `--expert-cache N|auto` (docs/configuration/index.md:119), `--vram-reserve-mib` (:108, but the
+grow check subtracts it too, so raising it gives the KV nothing), `--kv-pool off` (:155, needs max-running >= 2),
+`--vram-elastic` (:117, Flash-Next only), smaller `--kv` formats (precision). No KV floor or tail flag
+(`src/program/cli/arguments.cpp`).
+
+**Setting.** `--expert-cache 6250` (473 slots fewer than auto): 1,307 MiB free after load instead of 509.
+
+**Proof** (manual start, launcher flags + `--expert-cache 6250`): `research.py` x6 = 104,911 prompt tokens, max_tokens
+8192 -> `finish_reason: length`, 8,192 generated at 146.3 t/s; x7 = 122,385 + 8,192 -> `length`, 138.0 t/s, KV backed
+131,064 cells (cache 6,250 -> 5,631, 250 tail slots unused). No "KV pool|no room|end=error|error" in the server log;
+VRAM free after: 814 MiB.
+
+**Speed cost** (`run_basalt.py qwen4_ec6250 1`, one run, against `nv_dflash2` run1, same prompts): marker gen 183.4 vs
+224.0 t/s, prompt read 2,651 vs 3,540 t/s, marker expert hit 91.6% vs 94.2%, acceptance 75% vs 81%; novel gen 128.8 vs
+145.6 t/s (hit 98.9% vs 98.8%, acceptance 60% vs 64%). One run: the hit-rate drop comes from the smaller cache; the acceptance drop may be run-to-run variation (not separated).
+
+**Kept.** `~/bin/manifiestate_qwen4` now passes `--expert-cache 6250` (backup `.bak-20261204c`); restarted, ready on
+:8094 at 16:00.
