@@ -206,3 +206,29 @@ No basalt process left (harness stopped the last run); 8092-8094 free; VRAM 13 M
 - `python3 -c "import yaml;yaml.safe_load(open(PATH))"` → ConstructorError on the pre-existing `!!js` tag (line 222; the backup fails the same way at line 200) — not from this edit. Validated instead with PyYAML SafeLoader + a !!js constructor (OK) and with dsh's own parser, node yaml 2.9.0 with a !!js custom tag (0 errors, 0 warnings; efforts {"off":"off","low":"low","high":"high","xhigh":"xhigh"}; basalt-local unchanged). Default model stays basalt-local / inkling-2-mini-basalt.
 - dsh-image-pricing: has per-route rules (basalt-local: tilePx 40, extraTokens 3). Qwen4 differs (step 4 numbers: 302 vs 195 at 640x480, 2042 vs 1299 at 1920x1080); a Qwen4 route would be ~ tilePx 32 + 2, but with Qwen's round-to-nearest resize where the plugin uses ceil (they differ when a side's remainder is < 16 px, e.g. 1000 px: 31 vs 32 tiles). Plugin NOT edited; with no route, dsh's meter undercounts Qwen4 images (~60 tokens each).
 ### Step 5 — commit (this file only)
+
+# Follow-up: exact image pricing, dsh default, launcher tidy
+### Step 1 — launcher — done
+- Requested duplicate removals: none found (listening() line 25, "The key goes to curl" line 26, "Wait for VRAM" line 42 each occur once; file unchanged since written 15:08:59). Only change: header line 14 → "chao stops the listener and its engine child (exits on SIGTERM in ~3 s; SIGKILL fallback after 15 s)." `bash -n` OK.
+### Step 2 — exact image pricing — done
+- Basalt's Qwen4 image path (engine, --vision dynamic): src/models/qwen4exp/serve/qfn_vision.cpp:255-263 (`geo = vision_geometry(); sz = fit_size(img.w, img.h, geo)`; grid = sz / (patch*merge)); include/basalt/models/qwen4exp/vision_geometry.hpp:9-16 (A3B shape: max_tokens = 16384, "preprocessor_config.json's longest_edge, 16,777,216 pixels"); include/basalt/vision/preprocess.hpp Geometry defaults patch 16, merge 2, min_tokens 64 (65,536 px); src/vision/preprocess.cpp:62-103 `fit_size` = reference smart_resize (round half to even to f = 32, floor-rescale above max, ceil-rescale below min, clamp ≥ f, shrink loop); decode guard 64 MP (preprocess.hpp kMaxImagePixels). Extra tokens: serve/models/qwen4_encoding.py:609 writes `<|vision_start|><|image_pad|><|vision_end|>`, serve/service.py:1470-1488 expands the pad to one per merged token → N + 2.
+- Plugin ~/local-llm-lab/plugins/dsh-image-pricing (backups lib/index.js.bak-20261204, cordis.patch.yml.bak-20261204): new rule kind `smartResize {patch, merge, minTokens, maxTokens}` + `extraTokens` with `fitSize` (port of fit_size, roundHalfEven = nearbyint); fixed and tiled rules unchanged. Route added: basalt-qwen4 / qwen4-35b-a3b-nvfp4, smartResize {16, 2, 64, 16384}, extraTokens 2. Existing 8 tests pass.
+- Verification (server via manifiestate_qwen4, reasoning off, max_tokens 1, text-only baseline 30 prompt tokens; plugin numbers through apply() → imageRequestPricing("basalt-qwen4", …).priceImages, route read from the plugin's cordis.patch.yml):
+
+| size | measured | plugin | canvas |
+|---|---|---|---|
+| 640x480 | 302 | 302 | 640x480 |
+| 1920x1080 | 2042 | 2042 | 1920x1088 |
+| 933x717 | 640 | 640 | 928x704 |
+| 3840x2160 | 8162 | 8162 | 3840x2176 |
+| 256x256 | 66 | 66 | 256x256 |
+| 8000x6000 (cap) | 16172 | 16172 | 4704x3520 (147x110 = 16,170 ≤ 16,384) |
+
+  All exact. Server log ~/logs/qwen4_basalt_20261204_151606.log.
+- dsh must be restarted to load it (bundle patch and plugin module are read at startup); no dsh desktop process was running.
+### Step 3 — dsh default — done
+- Role/default lines before: only `agent-default-model` (cordis.patch.yml:138-143: provider basalt-local, model inkling-2-mini-basalt, reasoningEffort medium). Compaction group (276-289: compaction-select maxTokens/reserves only) has no model of its own; no title/summary model configured; linked bundles' patches name no default model.
+- Backup cordis.patch.yml.pre_qwen4_default. Changed to provider basalt-qwen4, model qwen4-35b-a3b-nvfp4, reasoningEffort **high** (Qwen4 entry has no medium key; server maps medium → high, so same effective effort). Node yaml 2.9: 0 errors / 0 warnings; default resolves to "Qwen4 35B-A3B NVFP4 · Basalt 128K"; basalt-local/inkling entry unchanged.
+### Step 4 — stop — done
+- chao: `qwen4 stopped (pids 72134 72168 )`, imgproxy stopped → restarted (`systemctl --user start imgproxy.service`, active). 8094 closed after 1 s, VRAM 13 MiB, 8091 + 8097 listening, no basalt process.
+- Not committed per instruction: plugin lib/index.js + cordis.patch.yml changes (tracked in this repo) — committing only this notes file as asked.
