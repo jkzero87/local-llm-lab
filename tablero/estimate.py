@@ -43,13 +43,17 @@ def progress(task, elapsed, st):
         if st is None:
             pct = base
         else:
-            # The time bonus saturates at 0.9/steps_total once the task is
-            # slower than p50, so past that point the step signal freezes;
-            # tool_calls keep it moving (max of the two signals).
+            # Time bonus saturates at 0.9/steps_total once the task is slower
+            # than p50. While steps are known the step signal alone drives pct;
+            # tool_calls must not push it past the step signal (max() made pct
+            # freeze near 0.95 as soon as calls exceeded calls_p50).
             pct = base + min(max(elapsed / st["p50"] - base, 0), 0.9 / steps_total)
-    if st and st.get("calls_p50"):
-        calls_pct = min((task.get("tool_calls") or 0) / st["calls_p50"], 0.95)
-        pct = calls_pct if pct is None else max(pct, calls_pct)
+    elif st and st.get("calls_p50"):
+        # No step signal: map the call ratio r = tool_calls/calls_p50 through
+        # r/(r+1), a monotonic curve that keeps rising past p50 but never
+        # reaches 1 (the min() below still caps a running task at 0.99).
+        r = (task.get("tool_calls") or 0) / st["calls_p50"]
+        pct = r / (r + 1)
     if pct is None:
         return None
     return min(pct, 0.99)  # a running task is never reported as finished

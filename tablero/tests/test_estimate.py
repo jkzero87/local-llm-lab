@@ -54,29 +54,58 @@ def test_progress_with_steps():
 
 
 def test_progress_with_calls_and_unknown():
+    # No steps: pct = r/(r+1) with r = tool_calls/calls_p50 (20 -> 1 call unit).
     task = {"status": "running", "steps_total": None, "step": None, "tool_calls": 10}
-    assert progress(task, elapsed=10, st=ST) == pytest.approx(0.5)
-    assert progress({**task, "tool_calls": 50}, elapsed=10, st=ST) == pytest.approx(0.95)
+    assert progress(task, elapsed=10, st=ST) == pytest.approx(0.5 / 1.5)
+    # Past calls_p50 the curve keeps rising instead of saturating at 0.95.
+    assert progress({**task, "tool_calls": 50}, elapsed=10, st=ST) == pytest.approx(2.5 / 3.5)
+    assert progress({**task, "tool_calls": 10**6}, elapsed=10, st=ST) == 0.99
     assert progress(task, elapsed=10, st=None) is None
     assert progress({**task, "status": "done"}, elapsed=10, st=None) == 1.0
 
 
-def test_progress_keeps_moving_past_frozen_step_pct():
+def test_progress_steps_ignore_tool_calls():
     """2026-12-04 replay: task 1 at 243 s (step 4/5, p50 182, calls_p50 18) and
     task 2 at 393 s (step 4/7, p50 200, calls_p50 16). The step signal saturates
-    at base + 0.9/steps_total (0.78 and 0.557); tool_calls must keep pct moving,
-    capped at 0.99 while the task runs."""
+    at base + 0.9/steps_total (0.78 and 0.557); while steps are known pct comes
+    from the step signal only - tool_calls must not push it past it."""
     st1 = {"n": 5, "p25": 150.0, "p50": 182.0, "p75": 203.0, "calls_p50": 18}
     task1 = {"status": "running", "steps_total": 5, "step": 4, "tool_calls": 0}
     assert progress(task1, elapsed=243, st=st1) == pytest.approx(0.78)  # step branch alone freezes here
-    assert progress({**task1, "tool_calls": 17}, elapsed=243, st=st1) == pytest.approx(17 / 18)
+    assert progress({**task1, "tool_calls": 17}, elapsed=243, st=st1) == pytest.approx(0.78)
     assert progress({**task1, "tool_calls": 10**6}, elapsed=243, st=st1) <= 0.99
 
     st2 = {"n": 5, "p25": 160.0, "p50": 200.0, "p75": 216.0, "calls_p50": 16}
     task2 = {"status": "running", "steps_total": 7, "step": 4, "tool_calls": 0}
     assert progress(task2, elapsed=393, st=st2) == pytest.approx(3 / 7 + 0.9 / 7)
-    assert progress({**task2, "tool_calls": 10}, elapsed=393, st=st2) == pytest.approx(10 / 16)
+    assert progress({**task2, "tool_calls": 10}, elapsed=393, st=st2) == pytest.approx(3 / 7 + 0.9 / 7)
     assert progress({**task2, "tool_calls": 10**6}, elapsed=393, st=st2) <= 0.99
+
+
+def test_progress_replay_2026_12_04_with_steps():
+    """Measured 2026-12-04 (task 20261204-193103-c3ae1a, calls_p50=25): at 999 s
+    step 6/8, the old max(step signal, tool_calls/calls_p50) froze pct at 0.95
+    (eta_s 52 vs ~170 s true remaining). With steps known, pct comes from the
+    step signal only: 5/8 + saturated 0.9/8 = 0.7375, between 0.65 and 0.85."""
+    st = {"n": 5, "p25": 300.0, "p50": 400.0, "p75": 500.0, "calls_p50": 25}
+    task = {"status": "running", "steps_total": 8, "step": 6, "tool_calls": 101}
+    pct = progress(task, elapsed=999, st=st)
+    assert 0.65 < pct < 0.85
+    assert pct == pytest.approx(5 / 8 + 0.9 / 8)
+    # tool_calls alone must not lift pct above the step signal.
+    assert progress({**task, "tool_calls": 10**6}, elapsed=999, st=st) == pytest.approx(pct)
+
+
+def test_progress_replay_2026_12_04_no_steps():
+    """Same task, earlier sample: 456 s, 64 calls, no step yet. The old
+    min(ratio, 0.95) cap froze pct at 0.95; r/(r+1) must stay below 0.95 and
+    keep rising when calls go from 64 to 101."""
+    st = {"n": 5, "p25": 300.0, "p50": 400.0, "p75": 500.0, "calls_p50": 25}
+    task = {"status": "running", "steps_total": None, "step": None, "tool_calls": 64}
+    pct = progress(task, elapsed=456, st=st)
+    assert pct < 0.95
+    pct_more = progress({**task, "tool_calls": 101}, elapsed=999, st=st)
+    assert pct_more > pct
 
 
 def test_eta():

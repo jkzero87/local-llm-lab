@@ -316,11 +316,12 @@ def test_overrun_view_task1_replay_2026_12_04(tmp_path):
         assert v["overrun"] is True
         assert v["eta_range"] is None
         assert isinstance(v["eta_s"], (int, float)) and v["eta_s"] > 0
-        # The step signal alone freezes at 0.6 + 0.9/5 = 0.78; tool_calls move it.
+        # The step signal alone freezes at 0.6 + 0.9/5 = 0.78; while steps are
+        # known tool_calls must not push pct past the step signal.
         assert v["pct"] == pytest.approx(0.78)
         post(base + "/events", ev("progress", 3, T0 + 243, step=4, tool_calls=17))
         _, v2 = get(base + "/tasks/manos/live")
-        assert v2["pct"] > v["pct"]
+        assert v2["pct"] == pytest.approx(0.78)
         assert v2["eta_s"] > 0 and v2["overrun"] is True and v2["eta_range"] is None
     finally:
         server.shutdown()
@@ -329,7 +330,8 @@ def test_overrun_view_task1_replay_2026_12_04(tmp_path):
 
 def test_overrun_view_task2_replay_2026_12_04(tmp_path):
     """Measured 2026-12-04: task 2 at 393 s, step 4/7, history p50 200 / p75 216.
-    The step signal alone freezes at 3/7 + 0.9/7 ≈ 0.557; tool_calls must move it."""
+    The step signal freezes at 3/7 + 0.9/7 ≈ 0.557; while steps are known
+    tool_calls must not push pct past it."""
     store = Store(tmp_path / "t2.db")
     _seed_history(store, 7, [100, 160, 200, 216, 300], [8, 12, 16, 20, 24])
     clock = Clock(T0)
@@ -346,10 +348,10 @@ def test_overrun_view_task2_replay_2026_12_04(tmp_path):
         assert v["overrun"] is True
         assert v["eta_range"] is None
         assert isinstance(v["eta_s"], (int, float)) and v["eta_s"] > 0
-        assert v["pct"] > 3 / 7 + 0.9 / 7
+        assert v["pct"] == pytest.approx(3 / 7 + 0.9 / 7)
         post(base + "/events", ev("progress", 3, T0 + 393, step=4, tool_calls=15))
         _, v2 = get(base + "/tasks/manos/live")
-        assert v2["pct"] > v["pct"]
+        assert v2["pct"] == pytest.approx(3 / 7 + 0.9 / 7)
         assert v2["eta_s"] > 0 and v2["overrun"] is True and v2["eta_range"] is None
     finally:
         server.shutdown()
