@@ -50,9 +50,15 @@ def view(task, history, now_ts):
         out["eta_s"] = max(0.0, hint_eta_s - max(elapsed_since_hint, 0))
         out["eta_range"] = None
         if task.get("steps_total") and task.get("step") is not None:
-            out["pct"] = task["step"] / task["steps_total"]
+            out["pct"] = min(task["step"] / task["steps_total"], 0.99)
+    elif overrun:
+        # Past p75 the p25/p75 range is behind elapsed (it would be [0, 0])
+        # and eta_s must not freeze: keep a live estimate from pct while the
+        # task still has progress signal; null only when pct < 0.1.
+        out["eta_s"] = elapsed * (1 - pct) / pct if pct is not None and pct >= 0.1 else None
+        out["eta_range"] = None
     else:
-        out["eta_s"] = None if overrun else eta(elapsed, pct, st)
+        out["eta_s"] = eta(elapsed, pct, st)
         out["eta_range"] = ([max(st["p25"] - elapsed, 0), max(st["p75"] - elapsed, 0)] if st and task.get("status") == "running" else None)
     stop_at_ts = task.get("stop_at_ts")
     out["stop_at"] = (datetime.fromtimestamp(stop_at_ts).astimezone().isoformat(timespec="seconds")

@@ -61,6 +61,24 @@ def test_progress_with_calls_and_unknown():
     assert progress({**task, "status": "done"}, elapsed=10, st=None) == 1.0
 
 
+def test_progress_keeps_moving_past_frozen_step_pct():
+    """2026-12-04 replay: task 1 at 243 s (step 4/5, p50 182, calls_p50 18) and
+    task 2 at 393 s (step 4/7, p50 200, calls_p50 16). The step signal saturates
+    at base + 0.9/steps_total (0.78 and 0.557); tool_calls must keep pct moving,
+    capped at 0.99 while the task runs."""
+    st1 = {"n": 5, "p25": 150.0, "p50": 182.0, "p75": 203.0, "calls_p50": 18}
+    task1 = {"status": "running", "steps_total": 5, "step": 4, "tool_calls": 0}
+    assert progress(task1, elapsed=243, st=st1) == pytest.approx(0.78)  # step branch alone freezes here
+    assert progress({**task1, "tool_calls": 17}, elapsed=243, st=st1) == pytest.approx(17 / 18)
+    assert progress({**task1, "tool_calls": 10**6}, elapsed=243, st=st1) <= 0.99
+
+    st2 = {"n": 5, "p25": 160.0, "p50": 200.0, "p75": 216.0, "calls_p50": 16}
+    task2 = {"status": "running", "steps_total": 7, "step": 4, "tool_calls": 0}
+    assert progress(task2, elapsed=393, st=st2) == pytest.approx(3 / 7 + 0.9 / 7)
+    assert progress({**task2, "tool_calls": 10}, elapsed=393, st=st2) == pytest.approx(10 / 16)
+    assert progress({**task2, "tool_calls": 10**6}, elapsed=393, st=st2) <= 0.99
+
+
 def test_eta():
     assert eta(elapsed=20, pct=0.1, st=ST) == pytest.approx(180)
     assert eta(elapsed=300, pct=0.1, st=ST) == 0

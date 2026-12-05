@@ -138,7 +138,7 @@ def test_task_wait_returns_on_status_change_via_tablero(tmp_path, monkeypatch, t
     out = call(server.task_wait, task_id=task_id, timeout_s=15)
     assert out["source"] == "tablero"
     assert out["reason"] in ("status", "progress")
-    for key in ("status", "pct", "eta_s", "elapsed_s", "tool_calls"):
+    for key in ("status", "pct", "eta_s", "elapsed_s", "tool_calls", "overrun"):
         assert key in out
     assert time.time() - t < 12
     finish(task_id)

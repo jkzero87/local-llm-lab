@@ -36,15 +36,23 @@ def stats(tasks):
 def progress(task, elapsed, st):
     if task.get("status") == "done":
         return 1.0
+    pct = None
     if task.get("steps_total") and task.get("step"):
         steps_total = task["steps_total"]
         base = (task["step"] - 1) / steps_total
         if st is None:
-            return base
-        return base + min(max(elapsed / st["p50"] - base, 0), 0.9 / steps_total)
+            pct = base
+        else:
+            # The time bonus saturates at 0.9/steps_total once the task is
+            # slower than p50, so past that point the step signal freezes;
+            # tool_calls keep it moving (max of the two signals).
+            pct = base + min(max(elapsed / st["p50"] - base, 0), 0.9 / steps_total)
     if st and st.get("calls_p50"):
-        return min((task.get("tool_calls") or 0) / st["calls_p50"], 0.95)
-    return None
+        calls_pct = min((task.get("tool_calls") or 0) / st["calls_p50"], 0.95)
+        pct = calls_pct if pct is None else max(pct, calls_pct)
+    if pct is None:
+        return None
+    return min(pct, 0.99)  # a running task is never reported as finished
 
 
 def eta(elapsed, pct, st):

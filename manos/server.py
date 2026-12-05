@@ -182,7 +182,7 @@ def task_wait(task_id: str, timeout_s: float = 120, delta: float = 1.0) -> dict:
 
     delta: also return early when progress advances this much (0-1); default 1.0 = only on status change or timeout.
 
-    Returns status, pct (0-1), eta_s, eta_range, elapsed_s, tool_calls, step, steps_total, reason
+    Returns status, pct (0-1), eta_s, eta_range, elapsed_s, tool_calls, step, steps_total, overrun, reason
     and source ("tablero", or "manos" when tablero is unreachable). Use it instead of polling task_status.
     """
     reload_config()
@@ -191,7 +191,7 @@ def task_wait(task_id: str, timeout_s: float = 120, delta: float = 1.0) -> dict:
     if url:
         view = wait_view(url, task_id, timeout_s, delta)
         if view is not None:
-            keys = ("status", "pct", "eta_s", "eta_range", "elapsed_s", "tool_calls", "step", "steps_total", "reason")
+            keys = ("status", "pct", "eta_s", "eta_range", "elapsed_s", "tool_calls", "step", "steps_total", "overrun", "reason")
             return _warn({"task_id": task_id, **{k: view.get(k) for k in keys}, "source": "tablero"})
     deadline = time.time() + timeout_s
     while True:
@@ -222,7 +222,7 @@ def task_report(task_id: str) -> str:
 
 @mcp.tool()
 def task_final(task_id: str) -> dict:
-    """Return only the final assistant message (up to 6000 chars), the commits made during the task and uncommitted tracked changes. Cheaper than task_report when you do not need the per-call log."""
+    """Return only the final assistant message (up to 6000 chars: first 1500 + last 4500 when longer, the omitted middle marked), the commits made during the task and uncommitted tracked changes. Cheaper than task_report when you do not need the per-call log."""
     reload_config()
     try:
         return _warn(TASKS.final(task_id))

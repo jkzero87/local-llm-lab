@@ -110,13 +110,22 @@ def _clip(text: str, limit: int) -> str:
     return text[:limit] + f"…[TRUNCATED {len(text) - limit}]"
 
 
-def _section(title: str, body: str, budget: int) -> str:
-    """Return the section, cut to `budget` chars with a TRUNCATED marker."""
+def _section(title: str, body: str, budget: int, tail_share: float = 0.0) -> str:
+    """Return the section, cut to `budget` chars with a TRUNCATED marker.
+
+    With tail_share > 0 the room left after the header is split so that that
+    share of it is kept at the END of the body (head + tail) and the omitted
+    middle is marked, so the conclusion of a long final message survives.
+    """
     head = f"## {title}\n"
     if len(head) + len(body) + 2 <= budget:
         return head + body + "\n\n"
     room = max(budget - len(head) - 70, 0)
     omitted = len(body) - room
+    if tail_share:
+        tail_chars = int(room * tail_share)
+        marker = f"\n... [TRUNCATED: {omitted} chars omitted from the middle of {title}]\n"
+        return head + body[: room - tail_chars] + marker + (body[-tail_chars:] if tail_chars else "") + "\n\n"
     return head + body[:room] + f"\n... [TRUNCATED: {omitted} more chars of {title}]\n\n"
 
 
@@ -399,14 +408,18 @@ class TaskManager:
         return result
 
     def final(self, task_id: str) -> dict:
-        """Final assistant message (up to 6000 chars), commits made during the task and uncommitted tracked changes."""
+        """Final assistant message (up to 6000 chars: first 1500 + last 4500 when
+        longer, the omitted middle marked), commits made during the task and
+        uncommitted tracked changes."""
         st = self.status(task_id)
         meta = self._read_meta(task_id)
         info = parse_transcript(self.runs / task_id / "transcript.jsonl")
         final_text = info["final_text"] if info["final_text"] is not None else (info["last_text"] or "")
         if len(final_text) > 6000:
             omitted = len(final_text) - 6000
-            final_text = final_text[:6000] + f"\n[TRUNCATED: {omitted} more chars]"
+            final_text = (final_text[:1500]
+                          + f"\n[TRUNCATED: {omitted} chars omitted from the middle]\n"
+                          + final_text[-4500:])
         repo = Path(meta["repo"])
         start_iso = meta.get("start")
         _, end_branch_out = _git(repo, "branch", "--show-current")
@@ -529,11 +542,11 @@ class TaskManager:
 
         budget = cap - len(header)
         parts = [header]
-        for title, body, share in (
-            ("Final assistant message", final, 0.30),
-            (f"Tool calls ({len(info['calls'])})", tools, 0.35),
+        for title, body, share, tail_share in (
+            ("Final assistant message", final, 0.30, 0.75),
+            (f"Tool calls ({len(info['calls'])})", tools, 0.35, 0.0),
         ):
-            section = _section(title, body, int(cap * share))
+            section = _section(title, body, int(cap * share), tail_share)
             parts.append(section)
             budget -= len(section)
         parts.append(f"branch at start: {start_branch}, branch at end: {end_branch}\n\n")

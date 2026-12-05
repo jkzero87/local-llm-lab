@@ -373,6 +373,37 @@ def test_final_returns_final_text_and_empty_commits(setup):
     assert final["commits"] == []
 
 
+FAKE_LONG_FINAL = r'''
+import json, sys
+sys.stdin.read()
+text = "H" * 1500 + "M" * 5000 + "C" * 4500
+print(json.dumps({"type": "final", "reason": {"kind": "completed"}, "text": text}), flush=True)
+'''
+
+
+def test_final_keeps_head_and_tail_when_long(tmp_path):
+    manager, repo = _fresh_manager(tmp_path, FAKE_LONG_FINAL)
+    task_id = manager.start(str(repo), "long final")["task_id"]
+    assert wait(manager, task_id)["status"] == "done"
+    text = manager.final(task_id)["final_text"]
+    assert text.startswith("H" * 1500)      # first 1500 chars kept
+    assert text.endswith("C" * 4500)        # last 4500 chars kept: the conclusion
+    assert "M" not in text                  # the middle is what gets dropped
+    assert "[TRUNCATED: 5000 chars omitted from the middle]" in text
+
+
+def test_report_final_section_keeps_tail_when_long(tmp_path):
+    manager, repo = _fresh_manager(tmp_path, FAKE_LONG_FINAL)
+    task_id = manager.start(str(repo), "long final")["task_id"]
+    assert wait(manager, task_id)["status"] == "done"
+    report = manager.report(task_id)
+    assert "chars omitted from the middle" in report
+    section = _section(report, "Final assistant message", "Tool calls")
+    assert "H" * 200 in section             # head kept
+    assert "C" * 200 in section             # tail (the conclusion) kept
+    assert "M" not in section               # the middle is what gets dropped
+
+
 READONLY_ENV_DSH = r'''
 import json, os, sys
 sys.stdin.read()

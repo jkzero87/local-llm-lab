@@ -268,7 +268,11 @@ def test_task_view_overrun_true(srv):
     assert v["similar_n"] == 3 and v["similar_level"] == "steps"
     assert v["elapsed_s"] == pytest.approx(400)
     assert v["overrun"] is True
-    assert v["eta_s"] is None
+    # Past p75 the view must not freeze: eta_s stays a live number from pct,
+    # eta_range (p25/p75) is dropped because it would be behind elapsed.
+    assert v["pct"] == pytest.approx(0.475)
+    assert v["eta_s"] == pytest.approx(400 * (1 - 0.475) / 0.475)
+    assert v["eta_range"] is None
 
 
 def test_task_view_overrun_false(srv):
@@ -280,6 +284,86 @@ def test_task_view_overrun_false(srv):
     assert code == 200
     assert v["overrun"] is False
     assert v["eta_s"] is not None
+
+
+def _seed_history(store, steps_total, durs, calls):
+    """Seed done tasks matching (manos, es-audit, False, steps_total) for similar()."""
+    for i, (dur, n_calls) in enumerate(zip(durs, calls)):
+        tid = f"h{i}"
+        store.ingest({"v": 1, "ts": iso(T0 - 9000 + i * 1000), "source": "manos", "task_id": tid, "seq": 1,
+                      "kind": "start", "repo": "es-audit", "read_only": False, "steps_total": steps_total})
+        store.ingest({"v": 1, "ts": iso(T0 - 9000 + i * 1000 + dur), "source": "manos", "task_id": tid, "seq": 2,
+                      "kind": "end", "status": "done", "tool_calls": n_calls})
+
+
+def test_overrun_view_task1_replay_2026_12_04(tmp_path):
+    """Measured 2026-12-04: task 1 at 243 s, step 4/5, history p50 182 / p75 203.
+    Past p75 eta_s must stay a positive number and eta_range must be null."""
+    store = Store(tmp_path / "t1.db")
+    _seed_history(store, 5, [100, 150, 182, 203, 260], [10, 14, 18, 22, 26])
+    clock = Clock(T0)
+    server = make_server(store, port=0, now=clock)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        post(base + "/events", ev("start", 1, T0, repo="es-audit", read_only=False, steps_total=5))
+        post(base + "/events", ev("progress", 2, T0 + 122, step=4, tool_calls=12))
+        clock.t = T0 + 243
+        _, v = get(base + "/tasks/manos/live")
+        assert v["status"] == "running"
+        assert v["elapsed_s"] == pytest.approx(243)
+        assert v["similar_level"] == "steps" and v["similar_n"] == 5
+        assert v["overrun"] is True
+        assert v["eta_range"] is None
+        assert isinstance(v["eta_s"], (int, float)) and v["eta_s"] > 0
+        # The step signal alone freezes at 0.6 + 0.9/5 = 0.78; tool_calls move it.
+        assert v["pct"] == pytest.approx(0.78)
+        post(base + "/events", ev("progress", 3, T0 + 243, step=4, tool_calls=17))
+        _, v2 = get(base + "/tasks/manos/live")
+        assert v2["pct"] > v["pct"]
+        assert v2["eta_s"] > 0 and v2["overrun"] is True and v2["eta_range"] is None
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_overrun_view_task2_replay_2026_12_04(tmp_path):
+    """Measured 2026-12-04: task 2 at 393 s, step 4/7, history p50 200 / p75 216.
+    The step signal alone freezes at 3/7 + 0.9/7 ≈ 0.557; tool_calls must move it."""
+    store = Store(tmp_path / "t2.db")
+    _seed_history(store, 7, [100, 160, 200, 216, 300], [8, 12, 16, 20, 24])
+    clock = Clock(T0)
+    server = make_server(store, port=0, now=clock)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        post(base + "/events", ev("start", 1, T0, repo="es-audit", read_only=False, steps_total=7))
+        post(base + "/events", ev("progress", 2, T0 + 271, step=4, tool_calls=10))
+        clock.t = T0 + 393
+        _, v = get(base + "/tasks/manos/live")
+        assert v["status"] == "running"
+        assert v["elapsed_s"] == pytest.approx(393)
+        assert v["overrun"] is True
+        assert v["eta_range"] is None
+        assert isinstance(v["eta_s"], (int, float)) and v["eta_s"] > 0
+        assert v["pct"] > 3 / 7 + 0.9 / 7
+        post(base + "/events", ev("progress", 3, T0 + 393, step=4, tool_calls=15))
+        _, v2 = get(base + "/tasks/manos/live")
+        assert v2["pct"] > v["pct"]
+        assert v2["eta_s"] > 0 and v2["overrun"] is True and v2["eta_range"] is None
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_view_hint_pct_capped_at_099(srv):
+    base, clock = srv
+    post(base + "/events", ev("start", 1, T0, repo="es-audit", read_only=False, steps_total=4))
+    post(base + "/events", ev("progress", 2, T0, step=4, tool_calls=5, eta_s=60))
+    clock.t = T0 + 10
+    _, v = get(base + "/tasks/manos/live")
+    assert v["pct"] == pytest.approx(0.99)
+    assert v["eta_s"] == pytest.approx(50)
 
 
 def test_start_sets_prediction_from_similar(srv):
