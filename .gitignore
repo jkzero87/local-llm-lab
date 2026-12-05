@@ -5,3 +5,4 @@ plugins/dsh-recall/node_modules/
 .npm-cache/
 .ipynb_checkpoints/
 **/node_modules.pre_*/
+*.pre-*
