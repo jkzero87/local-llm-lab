@@ -34,14 +34,19 @@ def view(task, history, now_ts):
     elapsed = max(end_ts - start_ts, 0) if start_ts is not None else 0
     if task.get("budget_s") is not None or task.get("step_budgets"):
         # The task carries its own budget: pct/eta come from it, not from
-        # similar-task history. eta_range stays None; overrun has no p75 to
-        # compare against on this path.
+        # similar-task history. eta_range stays None; overrun compares
+        # elapsed against 1.5 * B * m (B = sum(step_budgets) or budget_s,
+        # m = calibration(history)) while the task is running.
         m = calibration(history)
         pct, eta_b = budget_view(task, elapsed, m)
+        sb = task.get("step_budgets")
+        B = float(sum(sb)) if sb else task.get("budget_s")
+        overrun = bool(task.get("status") == "running" and B and B > 0
+                       and elapsed > 1.5 * B * m)
         out = dict(task)
         out["elapsed_s"] = elapsed
         out["pct"] = pct
-        out["overrun"] = False
+        out["overrun"] = overrun
         out["eta_s"] = eta_b
         out["eta_range"] = None
         out["similar_n"] = 0
@@ -234,6 +239,7 @@ def make_server(store, host="127.0.0.1", port=8097, now=time.time):
             with cond:
                 tasks = store.tasks(now=now())
             errors = {}
+            by_method = {}
             for t in tasks:
                 if t.get("status") != "done":
                     continue
@@ -245,16 +251,27 @@ def make_server(store, host="127.0.0.1", port=8097, now=time.time):
                 if actual <= 0:
                     continue
                 err = abs(actual - t["pred_p50"]) / actual * 100
-                errors.setdefault(t.get("source"), []).append(err)
-            sources = {}
-            for src, errs in errors.items():
+                src = t.get("source")
+                errors.setdefault(src, []).append(err)
+                # method = "budget" when the task carried its own budget,
+                # "history" when pred_p50 came from similar-task history.
+                method = "budget" if (t.get("budget_s") is not None
+                                      or t.get("step_budgets")) else "history"
+                by_method.setdefault((src, method), []).append(err)
+
+            def summarize(errs):
+                n = len(errs)
+                return {"n": n,
+                        "median_abs_error_pct": round(median(errs), 1),
+                        "within_50pct": round(sum(1 for e in errs if e <= 50) / n, 2)}
+
+            sources = {src: summarize(errs) for src, errs in errors.items() if errs}
+            methods = {}
+            for (src, method), errs in by_method.items():
                 if not errs:
                     continue
-                n = len(errs)
-                sources[src] = {"n": n,
-                                "median_abs_error_pct": round(median(errs), 1),
-                                "within_50pct": round(sum(1 for e in errs if e <= 50) / n, 2)}
-            return self.send_json(200, {"sources": sources})
+                methods.setdefault(src, {})[method] = summarize(errs)
+            return self.send_json(200, {"sources": sources, "methods": methods})
 
         def handle_estimate(self, qs):
             source = qs.get("source", [None])[0]
