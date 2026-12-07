@@ -1,5 +1,7 @@
 # local-llm-lab
 
+**Start here: [JOURNEY.md](JOURNEY.md) — how one 16 GB GPU in a home PC became a local agent that builds and measures its own tools.**
+
 Measurement notes from running local models on a single RTX 5060 Ti (16 GB):
 a dense 27B, a large MoE (Flash-Next) with its experts in system RAM, and a looped MoE (Inkling 2 Mini) that became the daily model — on llama.cpp and on Strata — and from configuring an agent harness (dsh) on top.
 
