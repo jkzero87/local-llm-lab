@@ -79,6 +79,32 @@ exist, from tool calls vs the history median. ETA is `elapsed * (1 - pct) / pct`
 (falls back to `p50 - elapsed` early). A task is flagged `overrun` when it
 is still running and elapsed exceeds the p75 of similar tasks.
 
+## Budget method (step budgets)
+
+When a task announces per-step budgets, tablero predicts from the planner's
+budgets instead of history.
+
+- **Prompt format**: the prompt carries a `Budget: N min` line and step lines
+  ending in `[~N min]`. The dsh-tablero plugin sends `budget_s` and
+  `step_budgets_s` in the start event (emitted after the turn's user/message),
+  and reads step `k/N` from `STEP k/N` in assistant text.
+- **Trigger**: only tasks with `step_budgets` use this method. A `budget_s`
+  alone (manos) is a time cap, not a plan — those tasks use the history
+  method above.
+- **Calibration**: `m = exp(median(log(actual / sum(step_budgets))))` over
+  done tasks with step budgets; with fewer than 3 such tasks `m = 1.0`.
+- **Percent**: `EV / B`, where `EV` = sum of the budgets of steps `1..k-1`
+  and `B = sum(step_budgets)`.
+- **ETA**: if `EV > 0`, `(B - EV) * (w * elapsed/EV + (1 - w) * m)` with
+  `w = EV/B`; otherwise `max(B*m - elapsed, 0)`. Overrun is flagged when
+  `elapsed > 1.5 * B * m`.
+- **Start prediction**: `B * m`. `/stats` groups results by `(source, method)`.
+
+Why: measured on 2026-12-07 by replaying stored events, the history method's
+median and step counts mispredicted long tasks (0/14 within 50% at 25%
+elapsed); planner budgets corrected by one multiplier put 8/11 of that
+day's tasks within 50%.
+
 ## CORS
 
 Allowed origins: loopback/localhost HTTP origins plus `dsh-app://app`
