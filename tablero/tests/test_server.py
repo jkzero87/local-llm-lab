@@ -303,13 +303,15 @@ def test_task_view_budget_overrun_around_threshold(srv):
 
 def test_view_budget_overrun_uses_calibration_and_step_sum():
     """B = sum(step_budgets) even when budget_s differs, and m scales the
-    threshold: 3 done budgeted tasks at 200 s vs budget 100 -> m = 2.0,
-    B = 50+50 = 100 -> threshold 1.5*100*2.0 = 300 s."""
+    threshold: 3 done tasks with step_budgets summing to 100 (budget_s 999 is
+    ignored) at 200 s -> m = 2.0, B = 50+50 = 100 -> threshold 1.5*100*2.0 =
+    300 s."""
     history = []
     for i in range(3):
         start = T0 - 10000 + i * 1000
         history.append({"source": "manos", "task_id": f"b{i}", "status": "done",
-                        "budget_s": 100.0, "start_ts": start, "end_ts": start + 200.0})
+                        "budget_s": 999.0, "step_budgets": [100.0],
+                        "start_ts": start, "end_ts": start + 200.0})
     task = {"source": "manos", "task_id": "live", "status": "running",
             "start_ts": T0, "budget_s": 1000.0, "step_budgets": [50, 50]}
     v = view(dict(task), history, T0 + 299)
@@ -451,14 +453,15 @@ def test_stats_omits_empty_sources(tmp_path):
 
 
 def test_stats_splits_by_method(tmp_path):
-    """Done tasks with and without a stated budget: /stats groups errors by
+    """Done tasks with and without step budgets: /stats groups errors by
     (source, method) under "methods" and keeps the per-source totals under
-    "sources" (backwards compatible)."""
+    "sources" (backwards compatible). A manos-style task with only budget_s
+    (a time cap, not an estimate) counts as "history"."""
     store = Store(tmp_path / "t.db")
-    # b0: budget task, actual 100, pred 100 -> err 0%
+    # b0: step-budget task, actual 100, pred 100 -> err 0%
     store.ingest({"v": 1, "ts": iso(T0), "source": "manos", "task_id": "b0", "seq": 1,
                   "kind": "start", "repo": "es-audit", "read_only": False, "steps_total": 4,
-                  "budget_s": 100})
+                  "budget_s": 100, "step_budgets_s": [25, 25, 25, 25]})
     store.ingest({"v": 1, "ts": iso(T0 + 100), "source": "manos", "task_id": "b0", "seq": 2,
                   "kind": "end", "status": "done"})
     store.set_prediction("manos", "b0", 100.0)
@@ -468,17 +471,26 @@ def test_stats_splits_by_method(tmp_path):
     store.ingest({"v": 1, "ts": iso(T0 + 10200), "source": "manos", "task_id": "h0", "seq": 2,
                   "kind": "end", "status": "done"})
     store.set_prediction("manos", "h0", 100.0)
+    # m0: manos-style task with only budget_s (time cap): actual 300,
+    # pred 100 -> err 66.7%, must group under "history", not "budget"
+    store.ingest({"v": 1, "ts": iso(T0 + 20000), "source": "manos", "task_id": "m0", "seq": 1,
+                  "kind": "start", "repo": "es-audit", "read_only": False, "steps_total": 4,
+                  "budget_s": 3600})
+    store.ingest({"v": 1, "ts": iso(T0 + 20300), "source": "manos", "task_id": "m0", "seq": 2,
+                  "kind": "end", "status": "done"})
+    store.set_prediction("manos", "m0", 100.0)
     server = make_server(store, port=0)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         base = f"http://127.0.0.1:{server.server_address[1]}"
         _, body = get(base + "/stats")
-        assert body == {"sources": {"manos": {"n": 2, "median_abs_error_pct": 25.0,
-                                              "within_50pct": 1.0}},
+        # errors: b0 0%, h0 50%, m0 |300-100|/300 = 66.7%
+        assert body == {"sources": {"manos": {"n": 3, "median_abs_error_pct": 50.0,
+                                              "within_50pct": 0.67}},
                         "methods": {"manos": {"budget": {"n": 1, "median_abs_error_pct": 0.0,
                                                          "within_50pct": 1.0},
-                                              "history": {"n": 1, "median_abs_error_pct": 50.0,
-                                                          "within_50pct": 1.0}}}}
+                                              "history": {"n": 2, "median_abs_error_pct": 58.3,
+                                                          "within_50pct": 0.5}}}}
     finally:
         server.shutdown()
         server.server_close()
@@ -573,3 +585,19 @@ def test_task_view_without_budget_uses_history(srv):
     assert v["step_budgets"] is None
     assert v["similar_level"] == "steps"  # old similar() path (history matches steps_total=4)
     assert v["pred_p50"] == 200.0  # similar() p50, not a budget
+
+
+def test_manos_budget_s_alone_uses_history(srv):
+    """manos tasks carry budget_s as a time cap, not an estimate: a task with
+    only budget_s must go through the history path (start prediction from
+    similar(), view via similar_level) and never the budget path."""
+    base, clock = srv
+    post(base + "/events", ev("start", 1, T0, repo="es-audit", read_only=False,
+                              steps_total=4, budget_s=3600))
+    post(base + "/events", ev("progress", 2, T0, step=2, tool_calls=5))
+    clock.t = T0 + 100
+    _, v = get(base + "/tasks/manos/live")
+    assert v["step_budgets"] is None
+    assert v["similar_level"] == "steps"  # history path, not "budget"
+    assert v["pred_p50"] == 200.0  # similar() p50, not the 3600 s cap
+    assert v["eta_s"] is not None

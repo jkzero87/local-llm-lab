@@ -32,16 +32,17 @@ def view(task, history, now_ts):
     end_ts = end_ts if end_ts is not None else now_ts
     start_ts = task.get("start_ts")
     elapsed = max(end_ts - start_ts, 0) if start_ts is not None else 0
-    if task.get("budget_s") is not None or task.get("step_budgets"):
-        # The task carries its own budget: pct/eta come from it, not from
-        # similar-task history. eta_range stays None; overrun compares
-        # elapsed against 1.5 * B * m (B = sum(step_budgets) or budget_s,
-        # m = calibration(history)) while the task is running.
+    sb = task.get("step_budgets")
+    if sb:
+        # The task carries its own step budgets: pct/eta come from them, not
+        # from similar-task history. budget_s alone is a time cap (manos),
+        # not an estimate, so such tasks stay on the history path. eta_range
+        # stays None; overrun compares elapsed against 1.5 * B * m (B =
+        # sum(step_budgets), m = calibration(history)) while running.
         m = calibration(history)
         pct, eta_b = budget_view(task, elapsed, m)
-        sb = task.get("step_budgets")
-        B = float(sum(sb)) if sb else task.get("budget_s")
-        overrun = bool(task.get("status") == "running" and B and B > 0
+        B = float(sum(sb))
+        overrun = bool(task.get("status") == "running" and B > 0
                        and elapsed > 1.5 * B * m)
         out = dict(task)
         out["elapsed_s"] = elapsed
@@ -195,13 +196,11 @@ def make_server(store, host="127.0.0.1", port=8097, now=time.time):
                         history = [t for t in store.tasks(now=now())
                                    if not (t.get("source") == task.get("source")
                                            and t.get("task_id") == task.get("task_id"))]
+                        # Only step_budgets counts as a stated budget:
+                        # budget_s alone is a time cap (manos), not an
+                        # estimate, so it falls through to the history path.
                         sb = body.get("step_budgets_s")
-                        if isinstance(sb, list) and sb:
-                            B = float(sum(sb))
-                        elif body.get("budget_s") is not None:
-                            B = float(body["budget_s"])
-                        else:
-                            B = None
+                        B = float(sum(sb)) if isinstance(sb, list) and sb else None
                         if B and B > 0:
                             # The task states its own budget: predict from it,
                             # corrected by the observed actual/budget ratio.
@@ -253,10 +252,10 @@ def make_server(store, host="127.0.0.1", port=8097, now=time.time):
                 err = abs(actual - t["pred_p50"]) / actual * 100
                 src = t.get("source")
                 errors.setdefault(src, []).append(err)
-                # method = "budget" when the task carried its own budget,
-                # "history" when pred_p50 came from similar-task history.
-                method = "budget" if (t.get("budget_s") is not None
-                                      or t.get("step_budgets")) else "history"
+                # method = "budget" when the task carried step budgets,
+                # "history" when pred_p50 came from similar-task history
+                # (budget_s alone is a time cap in manos, not an estimate).
+                method = "budget" if t.get("step_budgets") else "history"
                 by_method.setdefault((src, method), []).append(err)
 
             def summarize(errs):

@@ -75,47 +75,54 @@ def fits(st, available_s):
 
 
 def calibration(history):
-    """Multiplicative correction m = exp(median(log(actual / budget_s))) over
-    done tasks that have a positive budget and start/end set. 1.0 when fewer
-    than 3 such tasks."""
+    """Multiplicative correction m = exp(median(log(actual / B))) over done
+    tasks with non-empty step_budgets (B = sum(step_budgets)) and start/end
+    set. budget_s alone does not count: in manos it is a time cap, not an
+    estimate. 1.0 when fewer than 3 such tasks."""
     ratios = []
     for t in history:
         if t.get("status") != "done":
             continue
-        budget_s = t.get("budget_s")
-        if budget_s is None or budget_s <= 0:
+        sb = t.get("step_budgets")
+        if not sb:
+            continue
+        B = float(sum(sb))
+        if B <= 0:
             continue
         if t.get("start_ts") is None or t.get("end_ts") is None:
             continue
         actual = t["end_ts"] - t["start_ts"]
         if actual <= 0:
             continue
-        ratios.append(math.log(actual / budget_s))
+        ratios.append(math.log(actual / B))
     if len(ratios) < 3:
         return 1.0
     return math.exp(median(ratios))
 
 
 def budget_view(task, elapsed, m):
-    """(pct, eta_s) from the task's own budget.
+    """(pct, eta_s) from the task's own step budgets.
 
-    B = sum(step_budgets) when present, else budget_s. With a known step k
-    (>= 1) the earned value is EV = sum(step_budgets[:k-1]), else EV = 0.
-    pct = EV / B, capped at 0.99 while running. When EV > 0 the remaining
-    work is priced at a blend of the observed rate (elapsed / EV) and the
-    calibration m; otherwise eta is the budgeted time left after calibration.
+    The budget method applies only to tasks with non-empty step_budgets;
+    budget_s alone is a time cap (manos), not an estimate, and stays on the
+    history path.
+
+    B = sum(step_budgets). With a known step k (>= 1) the earned value is
+    EV = sum(step_budgets[:k-1]), else EV = 0. pct = EV / B, capped at 0.99
+    while running. When EV > 0 the remaining work is priced at a blend of
+    the observed rate (elapsed / EV) and the calibration m; otherwise eta is
+    the budgeted time left after calibration.
     """
     if task.get("status") == "done":
         return 1.0, 0.0
     step_budgets = task.get("step_budgets")
-    if step_budgets:
-        B = float(sum(step_budgets))
-    else:
-        B = task.get("budget_s")
-    if not B or B <= 0:
+    if not step_budgets:
+        return None, None
+    B = float(sum(step_budgets))
+    if B <= 0:
         return None, None
     k = task.get("step")
-    if step_budgets and k is not None and k >= 1:
+    if k is not None and k >= 1:
         EV = float(sum(step_budgets[:k - 1]))
     else:
         EV = 0.0

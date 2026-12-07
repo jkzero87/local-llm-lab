@@ -130,29 +130,44 @@ def _btask(task_id, budget_s, start, dur, status="done", step_budgets=None, step
 
 
 def test_calibration_fewer_than_3_returns_1():
-    hist = [_btask("a", 100, 0.0, 50), _btask("b", 100, 0.0, 200)]
+    hist = [_btask("a", None, 0.0, 50, step_budgets=[50]),
+            _btask("b", None, 0.0, 200, step_budgets=[100])]
     assert calibration(hist) == 1.0
 
 
 def test_calibration_median_of_log_ratios():
+    # B = sum(step_budgets) = 100 regardless of budget_s (999 here);
     # ratios 2, 2, 8 -> median log = ln(2) -> m = 2.0
-    hist = [_btask("a", 100, 0.0, 200), _btask("b", 100, 0.0, 200), _btask("c", 100, 0.0, 800)]
+    hist = [_btask("a", 999, 0.0, 200, step_budgets=[100]),
+            _btask("b", 999, 0.0, 200, step_budgets=[100]),
+            _btask("c", 999, 0.0, 800, step_budgets=[100])]
     assert calibration(hist) == pytest.approx(2.0)
 
 
-def test_calibration_ignores_unbudgeted_running_and_zero_budget():
-    hist = [_btask("a", None, 0.0, 200), _btask("b", 0, 0.0, 200),
-            _btask("c", 100, 0.0, 800, status="running"),
-            _btask("d", 100, 0.0, 200), _btask("e", 100, 0.0, 200)]
-    # only d and e have budget+done+start/end: n=2 < 3 -> 1.0
+def test_calibration_ignores_done_tasks_without_step_budgets():
+    # budget_s alone is a time cap (manos), not an estimate: done tasks with
+    # only budget_s must not enter the calibration.
+    hist = [_btask("a", 100, 0.0, 200), _btask("b", 100, 0.0, 200),
+            _btask("c", 100, 0.0, 200), _btask("d", 100, 0.0, 200)]
     assert calibration(hist) == 1.0
 
 
-def test_budget_view_no_steps():
+def test_calibration_ignores_running_and_nonpositive_step_budgets():
+    hist = [_btask("a", None, 0.0, 200, status="running", step_budgets=[100]),
+            _btask("b", None, 0.0, 200, step_budgets=[]),
+            _btask("c", None, 0.0, 200, step_budgets=[0]),
+            _btask("d", None, 0.0, 200, step_budgets=[100]),
+            _btask("e", None, 0.0, 200, step_budgets=[100])]
+    # only d and e have step_budgets+done+start/end: n=2 < 3 -> 1.0
+    assert calibration(hist) == 1.0
+
+
+def test_budget_view_budget_s_alone_is_not_a_budget():
+    # budget_s alone is a time cap (manos), not an estimate: without
+    # step_budgets the budget path does not apply.
     task = {"status": "running", "budget_s": 240}
     pct, eta_s = budget_view(task, 60, 1.0)
-    assert pct == 0.0
-    assert eta_s == pytest.approx(240 * 1.0 - 60)
+    assert (pct, eta_s) == (None, None)
 
 
 def test_budget_view_with_steps():
@@ -168,5 +183,5 @@ def test_budget_view_running_pct_capped_and_done_full():
     task = {"status": "running", "step_budgets": [60, 60, 120], "step": 4}
     pct, eta_s = budget_view(task, 300, 1.0)
     assert pct == pytest.approx(0.99)  # EV=240 -> 1.0 capped while running
-    done = {"status": "done", "budget_s": 100}
+    done = {"status": "done", "step_budgets": [100]}
     assert budget_view(done, 50, 1.0) == (1.0, 0.0)
