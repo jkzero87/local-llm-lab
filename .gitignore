@@ -6,3 +6,6 @@ plugins/dsh-recall/node_modules/
 .ipynb_checkpoints/
 **/node_modules.pre_*/
 *.pre-*
+*.bak-*
+scratch/*
+!scratch/basalt_image_tokens.py
