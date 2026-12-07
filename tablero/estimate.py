@@ -1,4 +1,5 @@
 import math
+from statistics import median
 
 LEVELS = [("steps", ("source", "repo", "read_only", "steps_total")),
           ("repo", ("source", "repo", "read_only")),
@@ -71,3 +72,60 @@ def fits(st, available_s):
     if st is None:
         return None
     return st["p75"] <= available_s
+
+
+def calibration(history):
+    """Multiplicative correction m = exp(median(log(actual / budget_s))) over
+    done tasks that have a positive budget and start/end set. 1.0 when fewer
+    than 3 such tasks."""
+    ratios = []
+    for t in history:
+        if t.get("status") != "done":
+            continue
+        budget_s = t.get("budget_s")
+        if budget_s is None or budget_s <= 0:
+            continue
+        if t.get("start_ts") is None or t.get("end_ts") is None:
+            continue
+        actual = t["end_ts"] - t["start_ts"]
+        if actual <= 0:
+            continue
+        ratios.append(math.log(actual / budget_s))
+    if len(ratios) < 3:
+        return 1.0
+    return math.exp(median(ratios))
+
+
+def budget_view(task, elapsed, m):
+    """(pct, eta_s) from the task's own budget.
+
+    B = sum(step_budgets) when present, else budget_s. With a known step k
+    (>= 1) the earned value is EV = sum(step_budgets[:k-1]), else EV = 0.
+    pct = EV / B, capped at 0.99 while running. When EV > 0 the remaining
+    work is priced at a blend of the observed rate (elapsed / EV) and the
+    calibration m; otherwise eta is the budgeted time left after calibration.
+    """
+    if task.get("status") == "done":
+        return 1.0, 0.0
+    step_budgets = task.get("step_budgets")
+    if step_budgets:
+        B = float(sum(step_budgets))
+    else:
+        B = task.get("budget_s")
+    if not B or B <= 0:
+        return None, None
+    k = task.get("step")
+    if step_budgets and k is not None and k >= 1:
+        EV = float(sum(step_budgets[:k - 1]))
+    else:
+        EV = 0.0
+    pct = EV / B
+    if task.get("status") == "running":
+        pct = min(pct, 0.99)
+    if EV > 0:
+        w = EV / B
+        rate = w * (elapsed / EV) + (1 - w) * m
+        eta_s = (B - EV) * rate
+    else:
+        eta_s = max(B * m - elapsed, 0)
+    return pct, eta_s

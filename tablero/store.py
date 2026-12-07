@@ -40,6 +40,20 @@ class Store:
         for col in ("hint_eta_s", "hint_ts", "stop_at_ts", "pct_at_stop"):
             if col not in cols:
                 self.conn.execute(f"ALTER TABLE tasks ADD COLUMN {col} REAL")
+        if "step_budgets" not in cols:
+            self.conn.execute("ALTER TABLE tasks ADD COLUMN step_budgets TEXT")
+            # backfill from the raw events so already-started tasks keep the list
+            for source, task_id, body in self.conn.execute(
+                    "SELECT source, task_id, body FROM events").fetchall():
+                try:
+                    sb = json.loads(body).get("step_budgets_s")
+                except (json.JSONDecodeError, AttributeError):
+                    continue
+                if isinstance(sb, list) and all(isinstance(x, (int, float)) for x in sb):
+                    self.conn.execute(
+                        "UPDATE tasks SET step_budgets=? WHERE source=? AND task_id=? "
+                        "AND step_budgets IS NULL",
+                        (json.dumps(sb), source, task_id))
         self.conn.commit()
 
     def _row_to_dict(self, row):
@@ -47,7 +61,8 @@ class Store:
             return None
         (source, task_id, repo, read_only, model, steps_total, step, tool_calls,
          last_tool, status, start_ts, end_ts, budget_s, pred_p50, last_ts,
-         prompt_chars, hint_eta_s, hint_ts, stop_at_ts, pct_at_stop) = row
+         prompt_chars, hint_eta_s, hint_ts, stop_at_ts, pct_at_stop,
+         step_budgets) = row
         return {
             "source": source,
             "task_id": task_id,
@@ -69,6 +84,7 @@ class Store:
             "hint_ts": hint_ts,
             "stop_at_ts": stop_at_ts,
             "pct_at_stop": pct_at_stop,
+            "step_budgets": json.loads(step_budgets) if step_budgets else None,
         }
 
     def ingest(self, event):
@@ -101,7 +117,7 @@ class Store:
         row = self.conn.execute(
             "SELECT source, task_id, repo, read_only, model, steps_total, step, "
             "tool_calls, last_tool, status, start_ts, end_ts, budget_s, pred_p50, "
-            "last_ts, prompt_chars, hint_eta_s, hint_ts, stop_at_ts, pct_at_stop "
+            "last_ts, prompt_chars, hint_eta_s, hint_ts, stop_at_ts, pct_at_stop, step_budgets "
             "FROM tasks WHERE source=? AND task_id=?",
             (source, task_id)).fetchone()
 
@@ -112,7 +128,7 @@ class Store:
             row = self.conn.execute(
                 "SELECT source, task_id, repo, read_only, model, steps_total, step, "
                 "tool_calls, last_tool, status, start_ts, end_ts, budget_s, pred_p50, "
-                "last_ts, prompt_chars, hint_eta_s, hint_ts, stop_at_ts, pct_at_stop "
+                "last_ts, prompt_chars, hint_eta_s, hint_ts, stop_at_ts, pct_at_stop, step_budgets "
                 "FROM tasks WHERE source=? AND task_id=?",
                 (source, task_id)).fetchone()
 
@@ -120,6 +136,9 @@ class Store:
         for key in ("repo", "model", "steps_total", "tool_calls", "last_tool", "budget_s"):
             if key in event:
                 fields[key] = event[key]
+        sb = event.get("step_budgets_s")
+        if isinstance(sb, list) and all(isinstance(x, (int, float)) for x in sb):
+            fields["step_budgets"] = json.dumps(sb)
         if "read_only" in event:
             fields["read_only"] = 1 if event["read_only"] else 0
         if "eta_s" in event and event["eta_s"] is not None:
@@ -166,7 +185,7 @@ class Store:
         row = self.conn.execute(
             "SELECT source, task_id, repo, read_only, model, steps_total, step, "
             "tool_calls, last_tool, status, start_ts, end_ts, budget_s, pred_p50, "
-            "last_ts, prompt_chars, hint_eta_s, hint_ts, stop_at_ts, pct_at_stop "
+            "last_ts, prompt_chars, hint_eta_s, hint_ts, stop_at_ts, pct_at_stop, step_budgets "
             "FROM tasks WHERE source=? AND task_id=?",
             (source, task_id)).fetchone()
         return self._row_to_dict(row)
@@ -174,7 +193,8 @@ class Store:
     def tasks(self, active=False, now=None):
         cols = ("source, task_id, repo, read_only, model, steps_total, step, "
                 "tool_calls, last_tool, status, start_ts, end_ts, budget_s, pred_p50, "
-                "last_ts, prompt_chars, hint_eta_s, hint_ts, stop_at_ts, pct_at_stop")
+                "last_ts, prompt_chars, hint_eta_s, hint_ts, stop_at_ts, pct_at_stop, "
+                "step_budgets")
         if active:
             rows = self.conn.execute(
                 f"SELECT {cols} FROM tasks WHERE status='running' ORDER BY start_ts").fetchall()

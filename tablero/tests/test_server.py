@@ -466,3 +466,39 @@ def test_view_without_eta_hint_keeps_old_estimate(srv):
     assert v["stop_at"] is None
     assert v["late"] is False
     assert v["pct_at_stop"] is None
+
+
+def test_start_prediction_uses_budget_not_similar(srv):
+    base, _ = srv
+    # history p50 is 200; a stated budget of 100 with calibration m=1.0 (no
+    # done task in history has a budget) must predict 100, not 200.
+    post(base + "/events", ev("start", 1, T0, repo="es-audit", read_only=False,
+                              steps_total=4, budget_s=100, step_budgets_s=[25, 25, 25, 25]))
+    _, v = get(base + "/tasks/manos/live")
+    assert v["pred_p50"] == pytest.approx(100.0)
+    assert v["step_budgets"] == [25, 25, 25, 25]
+
+
+def test_task_view_budget_path_pct_and_eta(srv):
+    base, clock = srv
+    post(base + "/events", ev("start", 1, T0, repo="es-audit", read_only=False,
+                              steps_total=3, budget_s=240, step_budgets_s=[60, 60, 120]))
+    post(base + "/events", ev("progress", 2, T0, step=3, tool_calls=5))
+    clock.t = T0 + 60
+    _, v = get(base + "/tasks/manos/live")
+    assert v["pct"] == pytest.approx(0.5)
+    # m=1.0: w=0.5, rate = 0.5*(60/120)+0.5 = 0.75, eta = 120*0.75 = 90
+    assert v["eta_s"] == pytest.approx(90.0)
+    assert v["eta_range"] is None
+    assert v["similar_level"] == "budget"
+
+
+def test_task_view_without_budget_uses_history(srv):
+    base, clock = srv
+    post(base + "/events", ev("start", 1, T0, repo="es-audit", read_only=False, steps_total=4))
+    post(base + "/events", ev("progress", 2, T0, step=2, tool_calls=5))
+    clock.t = T0 + 100
+    _, v = get(base + "/tasks/manos/live")
+    assert v["step_budgets"] is None
+    assert v["similar_level"] == "steps"  # old similar() path (history matches steps_total=4)
+    assert v["pred_p50"] == 200.0  # similar() p50, not a budget

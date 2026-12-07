@@ -275,3 +275,34 @@ def test_store_dict_includes_new_fields(tmp_path):
     assert t["hint_ts"] is None
     assert t["stop_at_ts"] is None
     assert t["pct_at_stop"] is None
+
+
+def test_step_budgets_roundtrip(tmp_path):
+    s = Store(tmp_path / "t.db")
+    assert s.ingest(ev("start", 1, repo="es-audit", budget_s=420,
+                       step_budgets_s=[60, 60, 120, 60, 120]))
+    t = s.task("manos", "t1")
+    assert t["step_budgets"] == [60, 60, 120, 60, 120]
+    assert t["budget_s"] == 420
+    assert s.tasks()[0]["step_budgets"] == [60, 60, 120, 60, 120]
+
+
+def test_step_budgets_absent_is_none(tmp_path):
+    s = Store(tmp_path / "t.db")
+    assert s.ingest(ev("start", 1, repo="es-audit", budget_s=100))
+    assert s.task("manos", "t1")["step_budgets"] is None
+
+
+def test_step_budgets_backfilled_from_events(tmp_path):
+    # a task started before the column existed: the raw event has step_budgets_s,
+    # dropping the column and reopening the store must backfill it from events
+    db = tmp_path / "t.db"
+    s = Store(db)
+    assert s.ingest(ev("start", 1, repo="es-audit", budget_s=420,
+                       step_budgets_s=[60, 60, 120]))
+    s.conn.execute("ALTER TABLE tasks DROP COLUMN step_budgets")
+    s.conn.commit()
+    s.close()
+    s2 = Store(db)
+    assert s2.task("manos", "t1")["step_budgets"] == [60, 60, 120]
+    s2.close()

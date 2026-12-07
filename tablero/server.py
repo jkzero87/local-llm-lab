@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs, unquote
 
-from tablero.estimate import stats, progress, eta, fits, similar
+from tablero.estimate import stats, progress, eta, fits, similar, calibration, budget_view
 from tablero.store import Store
 
 MAX_WAIT_S = 180
@@ -32,42 +32,57 @@ def view(task, history, now_ts):
     end_ts = end_ts if end_ts is not None else now_ts
     start_ts = task.get("start_ts")
     elapsed = max(end_ts - start_ts, 0) if start_ts is not None else 0
-    found, level = similar(
-        [t for t in history
-         if not (t.get("source") == task.get("source") and t.get("task_id") == task.get("task_id"))],
-        task)
-    st = stats(found)
-    pct = progress(task, elapsed, st)
-    out = dict(task)
-    out["elapsed_s"] = elapsed
-    out["pct"] = pct
-    overrun = bool(task.get("status") == "running" and st is not None and elapsed > st["p75"])
-    out["overrun"] = overrun
-    hint_eta_s = task.get("hint_eta_s")
-    if task.get("status") == "running" and hint_eta_s is not None:
-        hint_ts = task.get("hint_ts")
-        elapsed_since_hint = (now_ts - hint_ts) if hint_ts is not None else 0
-        out["eta_s"] = max(0.0, hint_eta_s - max(elapsed_since_hint, 0))
+    if task.get("budget_s") is not None or task.get("step_budgets"):
+        # The task carries its own budget: pct/eta come from it, not from
+        # similar-task history. eta_range stays None; overrun has no p75 to
+        # compare against on this path.
+        m = calibration(history)
+        pct, eta_b = budget_view(task, elapsed, m)
+        out = dict(task)
+        out["elapsed_s"] = elapsed
+        out["pct"] = pct
+        out["overrun"] = False
+        out["eta_s"] = eta_b
         out["eta_range"] = None
-        if task.get("steps_total") and task.get("step") is not None:
-            out["pct"] = min(task["step"] / task["steps_total"], 0.99)
-    elif overrun:
-        # Past p75 the p25/p75 range is behind elapsed (it would be [0, 0])
-        # and eta_s must not freeze: keep a live estimate from pct while the
-        # task still has progress signal; null only when pct < 0.1.
-        out["eta_s"] = elapsed * (1 - pct) / pct if pct is not None and pct >= 0.1 else None
-        out["eta_range"] = None
+        out["similar_n"] = 0
+        out["similar_level"] = "budget"
     else:
-        out["eta_s"] = eta(elapsed, pct, st)
-        out["eta_range"] = ([max(st["p25"] - elapsed, 0), max(st["p75"] - elapsed, 0)] if st and task.get("status") == "running" else None)
+        found, level = similar(
+            [t for t in history
+             if not (t.get("source") == task.get("source") and t.get("task_id") == task.get("task_id"))],
+            task)
+        st = stats(found)
+        pct = progress(task, elapsed, st)
+        out = dict(task)
+        out["elapsed_s"] = elapsed
+        out["pct"] = pct
+        overrun = bool(task.get("status") == "running" and st is not None and elapsed > st["p75"])
+        out["overrun"] = overrun
+        hint_eta_s = task.get("hint_eta_s")
+        if task.get("status") == "running" and hint_eta_s is not None:
+            hint_ts = task.get("hint_ts")
+            elapsed_since_hint = (now_ts - hint_ts) if hint_ts is not None else 0
+            out["eta_s"] = max(0.0, hint_eta_s - max(elapsed_since_hint, 0))
+            out["eta_range"] = None
+            if task.get("steps_total") and task.get("step") is not None:
+                out["pct"] = min(task["step"] / task["steps_total"], 0.99)
+        elif overrun:
+            # Past p75 the p25/p75 range is behind elapsed (it would be [0, 0])
+            # and eta_s must not freeze: keep a live estimate from pct while the
+            # task still has progress signal; null only when pct < 0.1.
+            out["eta_s"] = elapsed * (1 - pct) / pct if pct is not None and pct >= 0.1 else None
+            out["eta_range"] = None
+        else:
+            out["eta_s"] = eta(elapsed, pct, st)
+            out["eta_range"] = ([max(st["p25"] - elapsed, 0), max(st["p75"] - elapsed, 0)] if st and task.get("status") == "running" else None)
+        out["similar_n"] = len(found)
+        out["similar_level"] = level
     stop_at_ts = task.get("stop_at_ts")
     out["stop_at"] = (datetime.fromtimestamp(stop_at_ts).astimezone().isoformat(timespec="seconds")
                       if stop_at_ts is not None else None)
     eta_s = out["eta_s"]
     out["late"] = bool(stop_at_ts is not None and eta_s is not None and now_ts + eta_s > stop_at_ts)
     out["pct_at_stop"] = task.get("pct_at_stop")
-    out["similar_n"] = len(found)
-    out["similar_level"] = level
     return out
 
 
@@ -175,10 +190,23 @@ def make_server(store, host="127.0.0.1", port=8097, now=time.time):
                         history = [t for t in store.tasks(now=now())
                                    if not (t.get("source") == task.get("source")
                                            and t.get("task_id") == task.get("task_id"))]
-                        found, _level = similar(history, task)
-                        st = stats(found)
-                        if st:
-                            store.set_prediction(task["source"], task["task_id"], st["p50"])
+                        sb = body.get("step_budgets_s")
+                        if isinstance(sb, list) and sb:
+                            B = float(sum(sb))
+                        elif body.get("budget_s") is not None:
+                            B = float(body["budget_s"])
+                        else:
+                            B = None
+                        if B and B > 0:
+                            # The task states its own budget: predict from it,
+                            # corrected by the observed actual/budget ratio.
+                            store.set_prediction(task["source"], task["task_id"],
+                                                 B * calibration(history))
+                        else:
+                            found, _level = similar(history, task)
+                            st = stats(found)
+                            if st:
+                                store.set_prediction(task["source"], task["task_id"], st["p50"])
                     cond.notify_all()
             except (ValueError, KeyError, TypeError) as e:
                 msg = str(e) or type(e).__name__

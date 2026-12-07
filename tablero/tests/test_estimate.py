@@ -1,6 +1,6 @@
 import pytest
 
-from tablero.estimate import similar, stats, progress, eta, fits
+from tablero.estimate import similar, stats, progress, eta, fits, calibration, budget_view
 
 
 def done(task_id, dur, calls, repo="es-audit", read_only=False, steps=None, source="manos"):
@@ -120,3 +120,53 @@ def test_fits():
     assert fits(ST, available_s=300) is True
     assert fits(ST, available_s=299) is False
     assert fits(None, available_s=10) is None
+
+
+def _btask(task_id, budget_s, start, dur, status="done", step_budgets=None, step=None):
+    t = {"source": "manos", "task_id": task_id, "status": status,
+         "start_ts": start, "end_ts": start + dur if status == "done" else None,
+         "budget_s": budget_s, "step_budgets": step_budgets, "step": step}
+    return t
+
+
+def test_calibration_fewer_than_3_returns_1():
+    hist = [_btask("a", 100, 0.0, 50), _btask("b", 100, 0.0, 200)]
+    assert calibration(hist) == 1.0
+
+
+def test_calibration_median_of_log_ratios():
+    # ratios 2, 2, 8 -> median log = ln(2) -> m = 2.0
+    hist = [_btask("a", 100, 0.0, 200), _btask("b", 100, 0.0, 200), _btask("c", 100, 0.0, 800)]
+    assert calibration(hist) == pytest.approx(2.0)
+
+
+def test_calibration_ignores_unbudgeted_running_and_zero_budget():
+    hist = [_btask("a", None, 0.0, 200), _btask("b", 0, 0.0, 200),
+            _btask("c", 100, 0.0, 800, status="running"),
+            _btask("d", 100, 0.0, 200), _btask("e", 100, 0.0, 200)]
+    # only d and e have budget+done+start/end: n=2 < 3 -> 1.0
+    assert calibration(hist) == 1.0
+
+
+def test_budget_view_no_steps():
+    task = {"status": "running", "budget_s": 240}
+    pct, eta_s = budget_view(task, 60, 1.0)
+    assert pct == 0.0
+    assert eta_s == pytest.approx(240 * 1.0 - 60)
+
+
+def test_budget_view_with_steps():
+    # EV = 60+60 = 120, B = 240 -> pct 0.5; w=0.5, rate = 0.5*(60/120) + 0.5*1 = 0.75
+    # eta = (240-120)*0.75 = 90
+    task = {"status": "running", "step_budgets": [60, 60, 120], "step": 3}
+    pct, eta_s = budget_view(task, 60, 1.0)
+    assert pct == pytest.approx(0.5)
+    assert eta_s == pytest.approx(90.0)
+
+
+def test_budget_view_running_pct_capped_and_done_full():
+    task = {"status": "running", "step_budgets": [60, 60, 120], "step": 4}
+    pct, eta_s = budget_view(task, 300, 1.0)
+    assert pct == pytest.approx(0.99)  # EV=240 -> 1.0 capped while running
+    done = {"status": "done", "budget_s": 100}
+    assert budget_view(done, 50, 1.0) == (1.0, 0.0)
