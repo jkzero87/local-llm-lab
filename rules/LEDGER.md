@@ -9,7 +9,7 @@ Layers: BASE = `~/.dsh/AGENTS.md` (every model). INKLING = desktop suffix of pre
 | id | layer | text | origin | status |
 |---|---|---|---|---|
 | B2 | BASE | Never git push, never git commit -a/-am, never delete files the task does not name. | preset rule 20 (7474a37, 2026-12-01, Inkling); es-reasoning-finetune rule 4 | active |
-| B3 | BASE | dsh gives no date: run date before using one. | preset rule 15 (7474a37, 2026-12-01, Inkling) | active |
+| B3 | BASE | Each turn includes a time-context message with today's date and time zone (America/Bogota); use its year in search queries and when judging what is "current"; never assume the year from training data. | preset rule 15 (7474a37, 2026-12-01, Inkling); rewritten 2026-12-07 | active |
 | B4 | BASE | /tmp is private per call; temporary files go to scratch/ in the workspace. | global rules 15 and 18 (audit 2026-11-26) | active |
 | B5 | BASE | Long-lived processes use run_in_background; nohup or & does not survive. | global rule 14 (pre-2026-12-01) | active |
 | B6 | BASE | Out-of-workspace or network commands: no pipes, redirect to a workspace file so sandbox denials show. | global rule 16 (pre-2026-12-01) | active |
@@ -65,3 +65,4 @@ Layers: BASE = `~/.dsh/AGENTS.md` (every model). INKLING = desktop suffix of pre
 | OR3-OR6, OR9, ORinf | REPO | es-reasoning-finetune rules 3 (ports), 4 (push), 5 (numbers), 6 (STOP), 9 (tasks from Juan) and "Cómo informar". | es-reasoning-finetune AGENTS.md before 2026-12-01 | archived 2026-12-01: covered by BASE (B1, B2, B12, B11, B10, B16) |
 | B1 | BASE | Never stop, restart or reconfigure the serving model server (:8093 Basalt, :8092 llama-server); never run chao, manifiestate* or benchmark scripts. | global AGENTS.md rule 11 (pre-2026-12-01); failure not recorded | archived 2026-12-04: model-specific server fact, moved out of BASE into per-model MACHINE FACTs IF1 (:8093), WF1 (:8092), QF1 (:8094). Reason: Qwen4 is now the dsh default on :8094, and a BASE line naming 8093/8092 gave it the wrong server; BASE keeps only facts true for every model. Text kept as in BASE rule 1, only the server named per model. |
 | B2-fix | BASE | Rule 2 changed 2026-12-01: "never push" -> "never push unless the task explicitly asks for it". | conflict found while publishing es-audit (2026-12-01, Inkling) | active |
+2026-12-07: rule 3 rewritten — dsh desktop injects time-context each turn; old text contradicted it.
