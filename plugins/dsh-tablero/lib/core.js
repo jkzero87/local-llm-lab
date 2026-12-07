@@ -4,6 +4,14 @@
  * createReporter({post, now, repoOf}) returns { onSessionEvent(session, event) }.
  * onSessionEvent maps session/event payloads onto tablero events and POSTs them
  * via `post`. It never throws: any failure is swallowed. Other event types are ignored.
+ *
+ * Real session logs show user/message is committed AFTER turn/start for the
+ * same turn, so the start event is NOT emitted at turn/start: it is held
+ * pending and emitted when the turn's user/message arrives (with prompt_chars
+ * and the plan fields) or, if the turn has no user/message, at the first
+ * assistant/message or tool/call of that turn (without those fields). The
+ * turn/start timestamp (event.time, epoch ms) is used as the start ts when
+ * present.
  */
 
 const TURN_START = "turn/start";
@@ -94,7 +102,7 @@ export function createReporter({ post, now, repoOf }) {
   if (typeof post !== "function") throw new TypeError("createReporter: post must be a function");
   const clock = typeof now === "function" ? now : () => Date.now();
   const repoOfFn = typeof repoOf === "function" ? repoOf : () => "";
-  /** Per session.id: { seq, toolCalls, promptChars, promptText, step, stepsTotal } */
+  /** Per session.id: { seq, toolCalls, promptChars, promptText, step, stepsTotal, pendingStart } */
   const sessions = new Map();
 
   const stateOf = (sessionId) => {
@@ -107,6 +115,8 @@ export function createReporter({ post, now, repoOf }) {
         promptText: null,
         step: null,
         stepsTotal: null,
+        // Start event held for the current turn: { turn, time } | null.
+        pendingStart: null,
       };
       sessions.set(sessionId, state);
     }
@@ -147,6 +157,44 @@ export function createReporter({ post, now, repoOf }) {
     deliver(event);
   };
 
+  /** Emit the held start event of a turn. `pending` ({ turn, time }) was
+   * captured at turn/start; when it carries an epoch-ms `time`, that is used
+   * as the event ts so the start keeps the turn's own start time, otherwise
+   * the clock is used. */
+  const emitPendingStart = (session, pending, fields) => {
+    const state = stateOf(session.id);
+    state.seq += 1;
+    const ts = typeof pending?.time === "number"
+      ? new Date(pending.time).toISOString()
+      : new Date(clock()).toISOString();
+    const event = {
+      v: 1,
+      ts,
+      source: "dsh",
+      task_id: `${String(session.id).slice(-8)}-${pending?.turn}`,
+      seq: state.seq,
+      ...fields,
+    };
+    deliver(event);
+  };
+
+  /** Flush the pending start of the current turn, if any. With `withPrompt`,
+   * prompt_chars and the plan fields parsed from the prompt are included;
+   * without them the start carries only kind/repo/read_only (turn had no
+   * user/message). */
+  const flushPendingStart = (session, withPrompt) => {
+    const state = stateOf(session.id);
+    if (state.pendingStart === null) return;
+    const pending = state.pendingStart;
+    state.pendingStart = null;
+    const fields = { kind: "start", repo: safeRepoOf(session), read_only: false };
+    if (withPrompt) {
+      if (state.promptChars !== null) fields.prompt_chars = state.promptChars;
+      Object.assign(fields, parsePromptPlan(state.promptText));
+    }
+    emitPendingStart(session, pending, fields);
+  };
+
   function onSessionEvent(session, event) {
     try {
       if (session === null || typeof session !== "object") return;
@@ -159,6 +207,11 @@ export function createReporter({ post, now, repoOf }) {
           const state = stateOf(session.id);
           state.promptChars = textCharsOf(data);
           state.promptText = textOf(data?.content);
+          // The user's prompt just arrived: if this turn's start event is
+          // still pending (turn/start fired before user/message), emit it now
+          // with the prompt fields. Later same-turn messages find nothing
+          // pending, so no duplicate start is emitted.
+          flushPendingStart(session, true);
         }
         // Other-source user messages (biblioteca-cue et al.) are not the
         // user's own prompt: ignored.
@@ -167,15 +220,19 @@ export function createReporter({ post, now, repoOf }) {
       if (event.type === TURN_START) {
         const state = stateOf(session.id);
         state.toolCalls = 0;
-        const fields = { kind: "start", repo: safeRepoOf(session), read_only: false };
-        if (state.promptChars !== null) fields.prompt_chars = state.promptChars;
-        Object.assign(fields, parsePromptPlan(state.promptText));
-        emit(session, data, fields);
+        // Do NOT emit here: user/message is committed after turn/start, so
+        // the prompt is not known yet. Hold the start pending for this turn;
+        // it is emitted at the turn's user/message, or at the first
+        // assistant/message / tool/call if the turn has no user/message.
+        state.pendingStart = { turn: data?.turn, time: event?.time };
         return;
       }
       if (event.type === ASSISTANT_MESSAGE) {
-        // Track the highest "STEP k/N" seen in assistant text; never decrease.
+        // Turn had no user/message: flush the held start first (without
+        // prompt or plan fields), then track steps.
         const state = stateOf(session.id);
+        flushPendingStart(session, false);
+        // Track the highest "STEP k/N" seen in assistant text; never decrease.
         const text = textOf(data?.message?.content);
         for (const m of text.matchAll(/STEP\s+(\d+)\s*\/\s*(\d+)/g)) {
           const k = parseInt(m[1], 10);
@@ -188,6 +245,8 @@ export function createReporter({ post, now, repoOf }) {
       }
       if (event.type === TOOL_CALL) {
         const state = stateOf(session.id);
+        // Turn had no user/message: flush the held start before this progress.
+        flushPendingStart(session, false);
         state.toolCalls += 1;
         const fields = { kind: "progress", tool_calls: state.toolCalls, last_tool: toolNameOf(data) };
         if (state.step !== null) {
@@ -199,6 +258,10 @@ export function createReporter({ post, now, repoOf }) {
       }
       if (event.type === TURN_END) {
         const state = stateOf(session.id);
+        // A turn that ended without user/message, assistant/message or
+        // tool/call never emits a start: drop the pending one so it cannot
+        // leak into a later turn.
+        state.pendingStart = null;
         emit(session, data, { kind: "end", status: statusFor(data.reason), tool_calls: state.toolCalls });
         return;
       }

@@ -66,8 +66,9 @@ function assistantMessage(reporter, s, text, turn = 1) {
 test("start event carries steps_total, budget_s and step_budgets_s parsed from the prompt", () => {
   const { events, reporter } = setup();
   const s = session();
-  userMessage(reporter, s, PROMPT);
+  // Real order (session logs, 2026-12-07): turn/start fires before user/message.
   reporter.onSessionEvent(s, { type: "turn/start", data: { turn: 1 } });
+  userMessage(reporter, s, PROMPT);
 
   assert.equal(events.length, 1);
   assert.equal(events[0].kind, "start");
@@ -81,8 +82,8 @@ test("start event carries steps_total, budget_s and step_budgets_s parsed from t
 test("steps_total uses the manos max-N rule when the prompt has STEP k/N", () => {
   const { events, reporter } = setup();
   const s = session();
-  userMessage(reporter, s, "Do it.\nSTEP 3/8 done\nSTEPS(4)");
   reporter.onSessionEvent(s, { type: "turn/start", data: { turn: 1 } });
+  userMessage(reporter, s, "Do it.\nSTEP 3/8 done\nSTEPS(4)");
 
   assert.equal(events[0].steps_total, 8);
   assert.ok(!("budget_s" in events[0]));
@@ -92,8 +93,8 @@ test("steps_total uses the manos max-N rule when the prompt has STEP k/N", () =>
 test("prompt with no budget and no steps adds none of the new fields", () => {
   const { events, reporter } = setup();
   const s = session();
-  userMessage(reporter, s, "Please summarize the README.");
   reporter.onSessionEvent(s, { type: "turn/start", data: { turn: 1 } });
+  userMessage(reporter, s, "Please summarize the README.");
 
   assert.equal(events.length, 1);
   assert.equal(events[0].kind, "start");
@@ -106,8 +107,9 @@ test("prompt with no budget and no steps adds none of the new fields", () => {
 test("progress carries step and steps_total from assistant STEP k/N, never decreasing", () => {
   const { events, reporter } = setup();
   const s = session();
-  userMessage(reporter, s, PROMPT);
+  // Real order (session logs, 2026-12-07): turn/start fires before user/message.
   reporter.onSessionEvent(s, { type: "turn/start", data: { turn: 1 } });
+  userMessage(reporter, s, PROMPT);
 
   // No assistant STEP yet: progress has no step fields.
   reporter.onSessionEvent(s, { type: "tool/call", data: { turn: 1, callId: "c1", name: "grep" } });
