@@ -38,7 +38,7 @@ test('output schema requires exactly the normalized fields', () => {
   const s = toolDefinition().output.schema
   assert.equal(s.additionalProperties, false)
   assert.deepEqual(s.required, ['status', 'exitCode', 'output', 'truncated'])
-  assert.deepEqual(Object.keys(s.properties), s.required)
+  assert.deepEqual(Object.keys(s.properties), [...s.required, 'jobDir'])
 })
 
 test('render produces one text block from formatResult', () => {

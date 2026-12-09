@@ -109,3 +109,48 @@ test('auth_failed end to end with the real window script', async () => {
   const r = await run('echo never', { failV: true })
   assert.equal(r.status, 'auth_failed')
 })
+
+test('waiting_password: pid seen but no approved within passwordWaitMs; the fake window keeps running', async () => {
+  const t0 = Date.now()
+  const r = await run('echo never', {
+    argvTemplate: ['bash', '-c', 'echo $$ > {job}/pid; sleep 2'],
+    passwordWaitMs: 300
+  })
+  assert.equal(r.status, 'waiting_password')
+  assert.equal(r.exitCode, -1)
+  assert.equal(r.output, '')
+  assert.equal(r.truncated, false)
+  assert.equal(r.jobDir, r.job)
+  // Early return: the window process is still alive after the call returned.
+  assert.ok(Date.now() - t0 < 1500)
+  const pid = Number(readFileSync(join(r.jobDir, 'pid'), 'utf8').trim())
+  assert.doesNotThrow(() => process.kill(pid, 0))
+})
+
+test('stalled: approved but output.log not growing for stallMs returns the last 40 lines', async () => {
+  const t0 = Date.now()
+  const r = await run('echo never', {
+    argvTemplate: ['bash', '-c', 'echo $$ > {job}/pid; : > {job}/approved; seq 1 60 > {job}/output.log; sleep 2'],
+    stallMs: 300
+  })
+  assert.equal(r.status, 'stalled')
+  assert.equal(r.exitCode, -1)
+  assert.equal(r.jobDir, r.job)
+  assert.equal(r.truncated, true)
+  const lines = r.output.split('\n')
+  assert.equal(lines.length, 40)
+  assert.equal(lines[0], '21')
+  assert.equal(lines[39], '60')
+  assert.ok(Date.now() - t0 < 1500)
+})
+
+test('stalled: output.log keeps growing past stallMs is NOT stalled; later exit_code is done', async () => {
+  const r = await run('echo never', {
+    argvTemplate: ['bash', '-c', 'echo $$ > {job}/pid; : > {job}/approved; i=0; while [ $i -lt 35 ]; do printf "line-$i\\n" >> {job}/output.log; sleep 0.02; i=$((i+1)); done; echo 0 > {job}/exit_code'],
+    stallMs: 300
+  })
+  assert.equal(r.status, 'done')
+  assert.equal(r.exitCode, 0)
+  const lines = r.output.split('\n')
+  assert.equal(lines[lines.length - 1], 'line-34')
+})

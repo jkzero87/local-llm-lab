@@ -42,6 +42,14 @@ function readFileOrNull(p) {
   }
 }
 
+function fileSizeOrNull(p) {
+  try {
+    return fs.statSync(p).size
+  } catch {
+    return null
+  }
+}
+
 function pidAlive(pid) {
   try {
     process.kill(pid, 0)
@@ -51,7 +59,7 @@ function pidAlive(pid) {
   }
 }
 
-export async function runAsRoot({ command, reason, script, baseDir = defaultBaseDir(), argvTemplate = DEFAULT_ARGV, env = process.env, spawn = child_process.spawn, timeoutMs = 1800000, openTimeoutMs = 60000, pollMs = 500, tailLines = 200, signal }) {
+export async function runAsRoot({ command, reason, script, baseDir = defaultBaseDir(), argvTemplate = DEFAULT_ARGV, env = process.env, spawn = child_process.spawn, timeoutMs = 1800000, openTimeoutMs = 60000, pollMs = 500, tailLines = 200, passwordWaitMs = 120000, stallMs = 180000, signal }) {
   const job = makeJob(baseDir, command, reason)
   const argv = buildArgv(argvTemplate, script, job)
   const child = spawn(argv[0], argv.slice(1), { detached: true, stdio: 'ignore', env })
@@ -59,6 +67,9 @@ export async function runAsRoot({ command, reason, script, baseDir = defaultBase
   child.unref()
 
   const start = Date.now()
+  let pidSeenAt = null
+  let stallSince = null
+  let stallSize = null
   while (true) {
     const exitCodeRaw = readFileOrNull(path.join(job, 'exit_code'))
     if (exitCodeRaw !== null) {
@@ -70,6 +81,7 @@ export async function runAsRoot({ command, reason, script, baseDir = defaultBase
     if (readFileOrNull(path.join(job, 'auth_failed')) !== null) return { status: 'auth_failed', job }
 
     const pidRaw = readFileOrNull(path.join(job, 'pid'))
+    if (pidRaw !== null && pidSeenAt === null) pidSeenAt = Date.now()
     if (pidRaw !== null) {
       const pid = Number(pidRaw.trim())
       if (!Number.isNaN(pid) && !pidAlive(pid)) {
@@ -87,6 +99,27 @@ export async function runAsRoot({ command, reason, script, baseDir = defaultBase
     if (pidRaw === null && elapsed > openTimeoutMs) return { status: 'not_opened', job }
     if (elapsed > timeoutMs) return { status: 'timeout', job }
     if (signal && signal.aborted) return { status: 'aborted', job }
+
+    // Early returns: the window and its command keep running; only this call returns.
+    const approved = readFileOrNull(path.join(job, 'approved')) !== null
+    if (pidSeenAt !== null && !approved && Date.now() - pidSeenAt >= passwordWaitMs) {
+      return { status: 'waiting_password', job, exitCode: -1, output: '', truncated: false, jobDir: job }
+    }
+    if (approved) {
+      const size = fileSizeOrNull(path.join(job, 'output.log'))
+      if (stallSince === null) {
+        stallSince = Date.now()
+        stallSize = size
+      } else if (size !== stallSize) {
+        stallSize = size
+        stallSince = Date.now()
+      }
+      if (Date.now() - stallSince >= stallMs) {
+        const outputLog = readFileOrNull(path.join(job, 'output.log')) || ''
+        const { output, truncated } = tail(outputLog, 40)
+        return { status: 'stalled', job, exitCode: -1, output, truncated, jobDir: job }
+      }
+    }
 
     await sleep(pollMs)
   }

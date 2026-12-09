@@ -28,6 +28,7 @@ export function toolDefinition(config = {}) {
           exitCode: { type: 'integer' },
           output: { type: 'string' },
           truncated: { type: 'boolean' },
+          jobDir: { type: 'string' },
         },
         required: ['status', 'exitCode', 'output', 'truncated'],
       },
