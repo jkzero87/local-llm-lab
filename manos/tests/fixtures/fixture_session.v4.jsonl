@@ -1,0 +1,21 @@
+{"type":"session","version":4,"id":"session-fixture-0001","createdAt":1700000000000,"cwd":"/tmp/fixture-repo","agentPreset":"standard-light"}
+{"type":"user/message","seq":1,"time":1700000000400,"data":{"content":[{"type":"text","text":"First task prompt"}]}}
+{"type":"step/start","seq":2,"time":1700000001000,"data":{"turn":1,"step":1}}
+{"type":"assistant/message","seq":3,"time":1700000006000,"data":{"turn":1,"step":1,"message":{"role":"assistant","content":[{"type":"reasoning","text":"hidden reasoning text"},{"type":"text","text":"First assistant text"}]}}}
+{"type":"tool/call","seq":4,"time":1700000006100,"data":{"turn":1,"step":1,"callId":"call_bash1","name":"bash","arguments":"{\"command\":\"echo hello\"}"}}
+{"type":"job/registered","seq":5,"time":1700000006100,"data":{"jobId":"job-b1","owner":"session-fixture-0001","kind":"bash","label":"echo hello","startedAt":1700000006100,"toolCall":{"callId":"call_bash1","rootCallId":"call_bash1"}}}
+{"type":"tool/result","seq":6,"time":1700000008100,"data":{"turn":1,"step":1,"toolCallId":"call_bash1","message":{"role":"tool","source":{"kind":"tool","callId":"call_bash1"},"content":[{"type":"text","text":"hello"}]}}}
+{"type":"job/settled","seq":7,"time":1700000008100,"data":{"jobId":"job-b1","owner":"session-fixture-0001","kind":"bash","label":"echo hello","startedAt":1700000006100,"finishedAt":1700000008100,"status":"done","toolCall":{"callId":"call_bash1"}}}
+{"type":"step/end","seq":8,"time":1700000008200,"data":{"turn":1,"step":1}}
+{"type":"step/start","seq":9,"time":1700000009000,"data":{"turn":1,"step":2}}
+{"type":"assistant/message","seq":10,"time":1700000014000,"data":{"turn":1,"step":2,"message":{"role":"assistant","content":[{"type":"text","text":"Second assistant text"}]}}}
+{"type":"tool/call","seq":11,"time":1700000014100,"data":{"turn":1,"step":2,"callId":"call_edit1","name":"edit","arguments":"{\"file_path\":\"notes/a.txt\"}"}}
+{"type":"job/registered","seq":12,"time":1700000014100,"data":{"jobId":"job-e1","owner":"session-fixture-0001","kind":"edit","label":"edit notes/a.txt","startedAt":1700000014100,"toolCall":{"callId":"call_edit1"}}}
+{"type":"tool/result","seq":13,"time":1700000021100,"data":{"turn":1,"step":2,"message":{"role":"tool","toolCallId":"call_edit1","source":{"kind":"tool","callId":"call_edit1"},"content":[{"type":"text","text":"ok"}]},"meta":{"cwd":"/tmp/fixture-repo"}}}
+{"type":"step/end","seq":14,"time":1700000021200,"data":{"turn":1,"step":2}}
+{"type":"step/start","seq":15,"time":1700000022000,"data":{"turn":1,"step":3}}
+{"type":"user/message","seq":16,"time":1700000022500,"data":{"content":[{"type":"text","text":"Second user prompt"}]}}
+{"type":"assistant/message","seq":17,"time":1700000030000,"data":{"turn":1,"step":3,"message":{"role":"assistant","content":[{"type":"text","text":"Third assistant text and the final report."}]}}}
+{"type":"step/end","seq":18,"time":1700000030100,"data":{"turn":1,"step":3}}
+{"type":"session/title","seq":19,"time":1700000030200,"data":{"title":"Fixture session"}}
+{"type":"session/title","seq":20,"time":1700000030300,"data":{"title":"Fixture session renamed"}}

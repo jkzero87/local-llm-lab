@@ -1,6 +1,7 @@
 """manos: MCP server (stdio) that lets Claude hand tasks to the local dsh agent.
 
-Tools: stack_status, task_start, task_resume, task_status, task_report, task_stop, check.
+Tools: stack_status, task_start, task_resume, task_status, task_report, task_stop, check,
+dsh_sessions, dsh_session_timing, dsh_session_read.
 Configuration lives in config.toml next to this file and is re-read on every tool call;
 run state in runs/.
 """
@@ -23,6 +24,7 @@ sys.path.insert(0, str(MANOS_DIR))
 from mcp.server.mcpserver import MCPServer  # noqa: E402
 
 from checker import CheckRejected, resolve_repo, run_check, validate  # noqa: E402
+from sessions import SessionNotFound, list_sessions, read_session, timing  # noqa: E402
 from tasks import TaskError, TaskManager  # noqa: E402
 from tablero_emit import estimate_for, fit_warning, prompt_steps, wait_view  # noqa: E402
 
@@ -88,7 +90,8 @@ mcp = MCPServer(
         "Only one task runs at a time. Repos must be in allowed_repos or read_only_repos; in a read-only repo the "
         "agent can read and run commands but cannot write files. The local model is small: give one concrete, "
         "self-contained task per prompt with explicit file paths and a clear stop condition. task_start warns (but still starts) when tablero estimates the p75 duration exceeds the available time; pass effort (off, low, high or xhigh — the values the model in the overlay lists) to run this task at another reasoning effort, and wait_s > 0 to start and wait in one call. "
-        "task_resume(task_id, prompt, grant_dirs) continues a finished task in the same dsh session: grant_dirs are extra writable directories Juan approved in the chat for that task; the grants last for that invocation only and must be repeated on every resume."
+        "task_resume(task_id, prompt, grant_dirs) continues a finished task in the same dsh session: grant_dirs are extra writable directories Juan approved in the chat for that task; the grants last for that invocation only and must be repeated on every resume. "
+        "dsh_sessions / dsh_session_timing / dsh_session_read inspect dsh's own session logs (desktop app and headless runs alike) read-only: list recent sessions, split their wall time into model vs tool time, or read a session's transcript."
     ),
 )
 
@@ -342,6 +345,45 @@ def check(repo: str, command: str) -> str:
     except CheckRejected as error:
         return _warn(f"REJECTED: {error}")
     return _warn(run_check(validated, int(CONFIG.get("check_output_cap_chars", 8000)), float(CONFIG.get("check_timeout_s", 30))))
+
+
+@mcp.tool()
+def dsh_sessions(limit: int = 10) -> dict:
+    """List the newest dsh sessions (desktop app and headless manos runs alike), newest first:
+    id, createdAt (ISO, America/Bogota), title (last session/title), cwd, preset, number of
+    steps and wall seconds. Read-only; never writes to the sessions folder."""
+    try:
+        return _warn({"sessions": list_sessions(limit=max(1, min(int(limit), 100)))})
+    except (OSError, RuntimeError) as error:
+        return _warn({"error": str(error)})
+
+
+@mcp.tool()
+def dsh_session_timing(session_id: str) -> dict:
+    """Measure one dsh session from its per-event timestamps: wall_s (createdAt -> last event),
+    model_s (sum over steps of step/start -> assistant/message), tool_s (sum of tool/result -
+    tool/call, each callId counted once), the 3 slowest steps with their tool names and the 3
+    slowest tool calls with their job label clipped to 100 chars. session_id comes from
+    dsh_sessions (a bare uuid also works); a direct log path is accepted too."""
+    try:
+        return _warn(timing(session_id))
+    except SessionNotFound as error:
+        return _warn({"error": str(error)})
+    except (OSError, RuntimeError) as error:
+        return _warn({"error": str(error)})
+
+
+@mcp.tool()
+def dsh_session_read(session_id: str, max_chars: int = 6000) -> str:
+    """One dsh session as plain text, in order: user prompts, assistant text (reasoning blocks
+    excluded) and tool calls as one-liners. Longer than max_chars: clipped from the END (the
+    tail — the report — is kept). Read-only."""
+    try:
+        return _warn(read_session(session_id, max_chars=max(200, int(max_chars))))
+    except SessionNotFound as error:
+        return _warn(f"error: {error}")
+    except (OSError, RuntimeError) as error:
+        return _warn(f"error: {error}")
 
 
 if __name__ == "__main__":
