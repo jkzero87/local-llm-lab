@@ -87,7 +87,7 @@ mcp = MCPServer(
         "Flow: stack_status -> task_start(repo, prompt) -> task_wait (blocks up to 120 s, returns status, percent and ETA; repeat while running) -> task_final (or task_report for the full call log) -> verify with check. "
         "Only one task runs at a time. Repos must be in allowed_repos or read_only_repos; in a read-only repo the "
         "agent can read and run commands but cannot write files. The local model is small: give one concrete, "
-        "self-contained task per prompt with explicit file paths and a clear stop condition. task_start refuses a task whose estimated p75 duration exceeds the available time; split it, pass available_min, or retry with force=true. "
+        "self-contained task per prompt with explicit file paths and a clear stop condition. task_start warns (but still starts) when tablero estimates the p75 duration exceeds the available time; pass effort (off, low, high or xhigh — the values the model in the overlay lists) to run this task at another reasoning effort, and wait_s > 0 to start and wait in one call. "
         "task_resume(task_id, prompt, grant_dirs) continues a finished task in the same dsh session: grant_dirs are extra writable directories Juan approved in the chat for that task; the grants last for that invocation only and must be repeated on every resume."
     ),
 )
@@ -128,15 +128,23 @@ def stack_status() -> dict:
 
 
 @mcp.tool()
-def task_start(repo: str, prompt: str, available_min: float | None = None, force: bool = False) -> dict:
+def task_start(repo: str, prompt: str, available_min: float | None = None, force: bool = False,
+               effort: str | None = None, wait_s: float = 0) -> dict:
     """Start one dsh agent task in an allowed repo and return its task_id at once.
 
     repo: absolute path, ~ path, or bare name of a repo in allowed_repos or read_only_repos.
     A repo in read_only_repos runs with dsh's read-only permission preset: reads and commands work, writes are refused.
     prompt: the full task for the local agent. Refused while another task runs.
     available_min: time you can give this task (default and cap: task_timeout_min).
-    If tablero estimates (p75 of similar past tasks) that it will not fit, the task is NOT started
-    and a warning is returned; force=true starts it anyway.
+    When tablero estimates (p75 of similar past tasks) that it will not fit, the task still
+    starts and the result carries the warning; split it or pass a larger available_min to
+    avoid the warning. force is accepted for compatibility and no longer changes anything.
+    effort: reasoning effort for this task only (the values the model lists in the overlay,
+    e.g. off, low, high, xhigh); unknown values are refused with the valid list. The headless
+    profile has no flag for it, so the --patch overlay is copied to runs/<task_id>/overlay.yml
+    with the value replaced, for this task only.
+    wait_s: when > 0, block after starting like task_wait up to min(wait_s, 110) s; if the
+    task finished in that time the task_final payload is returned instead of the start payload.
     """
     reload_config()
     estimate = warning = None
@@ -153,22 +161,22 @@ def task_start(repo: str, prompt: str, available_min: float | None = None, force
             read_only = repo_path in TASKS._read_only_paths()
             estimate = estimate_for(tablero["url"], repo_path.name, read_only, prompt_steps(prompt), available_s)
             warning = fit_warning(estimate, available_s)
-            if warning and not force:
-                return _warn({"started": False, "warning": warning, "estimate": estimate,
-                              "hint": "split the task, pass available_min, or call again with force=true"})
     try:
-        result = TASKS.start(repo, prompt)
+        result = TASKS.start(repo, prompt, effort=effort)
     except TaskError as error:
         return _warn({"error": str(error), **_repos()})
     if estimate is not None:
         result["estimate"] = estimate
     if warning:
         result["warning"] = warning
+    if wait_s and wait_s > 0:
+        return _warn(_start_and_wait(result, wait_s))
     return _warn(result)
 
 
 @mcp.tool()
-def task_resume(task_id: str, prompt: str, grant_dirs: list[str] = [], available_min: float | None = None) -> dict:
+def task_resume(task_id: str, prompt: str, grant_dirs: list[str] = [], available_min: float | None = None,
+                effort: str | None = None, wait_s: float = 0) -> dict:
     """Resume a finished task in the same dsh session with extra writable directories.
 
     task_id: the finished task to resume; it must not be running and must have a session_id.
@@ -179,6 +187,9 @@ def task_resume(task_id: str, prompt: str, grant_dirs: list[str] = [], available
     must not cover or sit inside a [grants].deny entry.
     available_min: optional time budget for the fit estimate; when the estimated p75 duration
     exceeds it a warning is returned, but the task still starts.
+    effort: reasoning effort for this invocation only, as in task_start.
+    wait_s: when > 0, block after starting like task_wait up to min(wait_s, 110) s; if the
+    task finished in that time the task_final payload is returned instead of the start payload.
     """
     reload_config()
     grant_dirs = list(grant_dirs)
@@ -197,13 +208,15 @@ def task_resume(task_id: str, prompt: str, grant_dirs: list[str] = [], available
             estimate = estimate_for(tablero["url"], repo_path.name, read_only, prompt_steps(prompt), available_s)
             warning = fit_warning(estimate, available_s)
     try:
-        result = TASKS.resume(task_id, prompt, grant_dirs)
+        result = TASKS.resume(task_id, prompt, grant_dirs, effort=effort)
     except TaskError as error:
         return _warn({"error": str(error), **_repos()})
     if estimate is not None:
         result["estimate"] = estimate
     if warning:
         result["warning"] = warning
+    if wait_s and wait_s > 0:
+        return _warn(_start_and_wait(result, wait_s))
     return _warn(result)
 
 
@@ -217,6 +230,53 @@ def task_status(task_id: str) -> dict:
         return _warn({"error": str(error)})
 
 
+def _wait(task_id: str, timeout_s: float, delta: float = 1.0) -> dict:
+    """The task_wait wait loop, reusable: block up to timeout_s on the tablero wait view,
+    or poll the task status when tablero is not configured or unreachable. Returns the view
+    dict (status, pct, eta_s, ..., reason, source); {"error": ...} when the task is unknown."""
+    url = (CONFIG.get("tablero") or {}).get("url")
+    if url:
+        view = wait_view(url, task_id, timeout_s, delta)
+        if view is not None:
+            keys = ("status", "pct", "eta_s", "eta_range", "elapsed_s", "tool_calls", "step", "steps_total", "overrun", "reason")
+            denials = view.get("permission_denials")
+            if denials is None:
+                # Tablero's wait view may not carry it: read it from the task itself.
+                denials = TASKS.status(task_id).get("permission_denials", [])
+            return {"task_id": task_id, **{k: view.get(k) for k in keys},
+                    "permission_denials": denials or [], "source": "tablero"}
+    deadline = time.time() + timeout_s
+    while True:
+        try:
+            status = TASKS.status(task_id)
+        except TaskError as error:
+            return {"error": str(error)}
+        if status["status"] != "running":
+            return {**status, "reason": "status", "source": "manos"}
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            return {**status, "reason": "timeout", "source": "manos"}
+        time.sleep(min(5.0, remaining))
+
+
+def _start_and_wait(result: dict, wait_s: float) -> dict:
+    """wait_s > 0 after a start: block like task_wait up to min(wait_s, 110) s.
+    Finished in time: the task_final payload (it carries task_id). Otherwise the
+    normal start payload plus the latest status view."""
+    task_id = result.get("task_id")
+    if not task_id:
+        return result
+    view = _wait(task_id, min(float(wait_s), 110.0))
+    if view and "error" not in view:
+        if view.get("status") not in (None, "running"):
+            try:
+                return {**TASKS.final(task_id), "task_id": task_id}
+            except TaskError:
+                pass
+        return {**result, **view}
+    return result
+
+
 @mcp.tool()
 def task_wait(task_id: str, timeout_s: float = 120, delta: float = 1.0) -> dict:
     """Block until the task changes status or timeout_s passes (max 120 s: the remote bridge to this machine cuts calls at 140 s).
@@ -228,29 +288,7 @@ def task_wait(task_id: str, timeout_s: float = 120, delta: float = 1.0) -> dict:
     """
     reload_config()
     timeout_s = max(1.0, min(float(timeout_s), 120.0))
-    url = (CONFIG.get("tablero") or {}).get("url")
-    if url:
-        view = wait_view(url, task_id, timeout_s, delta)
-        if view is not None:
-            keys = ("status", "pct", "eta_s", "eta_range", "elapsed_s", "tool_calls", "step", "steps_total", "overrun", "reason")
-            denials = view.get("permission_denials")
-            if denials is None:
-                # Tablero's wait view may not carry it: read it from the task itself.
-                denials = TASKS.status(task_id).get("permission_denials", [])
-            return _warn({"task_id": task_id, **{k: view.get(k) for k in keys},
-                          "permission_denials": denials or [], "source": "tablero"})
-    deadline = time.time() + timeout_s
-    while True:
-        try:
-            status = TASKS.status(task_id)
-        except TaskError as error:
-            return _warn({"error": str(error)})
-        if status["status"] != "running":
-            return _warn({**status, "reason": "status", "source": "manos"})
-        remaining = deadline - time.time()
-        if remaining <= 0:
-            return _warn({**status, "reason": "timeout", "source": "manos"})
-        time.sleep(min(5.0, remaining))
+    return _warn(_wait(task_id, timeout_s, delta))
 
 
 @mcp.tool()
