@@ -51,6 +51,7 @@ def setup(tmp_path):
         "report_cap_chars": 3000,
         "task_timeout_min": 5,
         "dsh": {"command": [sys.executable, str(fake)], "env": {}},
+        "journal": str(tmp_path / "journal.md"),
     }
     return TaskManager(config, manos), repo
 
@@ -768,3 +769,47 @@ def test_denial_error_is_signature_lines_with_context(tmp_path):
     assert "[exit code: 1]" in denial["error"]  # one line of context after
     assert "line before" not in denial["error"]  # two lines before are out
     assert "more noise" not in denial["error"]  # two lines after are out
+
+
+def test_journal_appends_one_entry_for_a_finished_task(setup, tmp_path):
+    manager, repo = setup
+    journal = tmp_path / "journal.md"
+    task_id = manager.start(str(repo), "Today is 2026-12-10.\n\nedit things")["task_id"]
+    wait(manager, task_id)
+    text = journal.read_text()
+    assert text.startswith("# manos task log")  # one-line header created when missing
+    assert text.count(f"### {task_id}") == 1
+    assert f"### {task_id} — done —" in text
+    assert "- repo: repo · effort: default · resumed_from: — · grants: —" in text
+    assert "- asked: edit things" in text  # the "Today is ..." line is skipped
+    assert "  - false " in text  # the bash call is listed, indented
+    assert "- result: All done." in text
+    assert "- permission_denials: 0" in text
+
+
+def test_journal_finish_path_twice_writes_one_entry(setup, tmp_path):
+    manager, repo = setup
+    task_id = manager.start(str(repo), "edit things")["task_id"]
+    wait(manager, task_id)
+    meta = manager._read_meta(task_id)
+    manager._finish(task_id, meta)  # the finish path again, after the watch already finished it
+    manager._finish(task_id, meta)
+    text = (tmp_path / "journal.md").read_text()
+    assert text.count(f"### {task_id}") == 1
+
+
+def test_journal_error_never_fails_the_task(setup, tmp_path, capsys):
+    manager, repo = setup
+    blocker = tmp_path / "blocker"
+    blocker.write_text("I am a file, not a directory")
+    manager.config["journal"] = str(blocker / "manos-log.md")  # unwritable: parent is a file
+    task_id = manager.start(str(repo), "edit things")["task_id"]
+    status = wait(manager, task_id)
+    assert status["status"] == "done"  # the journal error did not fail the task
+    deadline = time.time() + 3
+    while time.time() < deadline:
+        if "journal" in capsys.readouterr().err:
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("the journal error was not logged to stderr")

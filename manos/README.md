@@ -42,6 +42,12 @@ To get past it, Juan approves extra writable directories in the Claude chat, and
 - When tablero's p75 estimate for similar past tasks exceeds the time budget (`available_min`, capped at `task_timeout_min`), the task still starts and the result carries a `warning` with the estimate; `force` is accepted but no longer changes anything.
 - `check` runs without a shell; see `checker.py` for the allowlist and the secret-file exclusions. `rg` comes from the venv's `ripgrep` wheel.
 
+## Journal
+
+Every finished task (done/failed/stopped) appends exactly one plain-markdown entry to `~/local-llm-lab/notes/manos-log.md` (overridable with the `journal` config key): task id, status, elapsed, repo, effort, resumed_from, grants, the first real prompt line, up to 8 bash commands, the final text's first 300 chars, and the permission denials. It is written by manos itself in `_finish` — no model call — with a single append, and a journal error never fails the task (it is logged to the server's stderr instead).
+
+Where time went in past runs: `python tools/measure_runs.py` (read-only over `runs/`).
+
 ## Setup and tests
 
 ```sh
