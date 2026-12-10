@@ -1,4 +1,4 @@
-"""sessions.py reads dsh's session.v4.jsonl logs: timing (model vs tool vs wall), listing
+"""sessions.py reads dsh's session.v4.jsonl logs: timing (model vs tool vs active time), listing
 and transcript reading, checked against a small fixture with known timestamps.
 
 Fixture (3 steps, one bash and one edit tool call; times in epoch ms, T0 = 1700000000000):
@@ -7,8 +7,9 @@ Fixture (3 steps, one bash and one edit tool call; times in epoch ms, T0 = 17000
   step 2: start T0+9000, assistant T0+14000 (model 5 s), edit call T0+14100 -> result
           T0+21100 (tool 7 s), end T0+21200             -> step duration 12.2 s
   step 3: start T0+22000, assistant T0+30000 (model 8 s), end T0+30100 (no tool)
-  titles: last one "Fixture session renamed" at T0+30300 -> wall 30.3 s
-Expected: model_s 18.0, tool_s 9.0, wall_s 30.3, steps 3.
+  titles: last one "Fixture session renamed" at T0+30300 -> idle_inclusive 30.3 s
+Expected: model_s 18.0, tool_s 9.0, idle_inclusive_s 30.3, steps 3. The fixture has no
+turn/start, so active_s falls back to first step/start -> last event: 29.3 s.
 """
 
 import json
@@ -56,16 +57,73 @@ def _bogota_iso(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).astimezone(tz).isoformat(timespec="seconds")
 
 
-def test_timing_model_tool_and_wall(root: Path):
+def test_timing_model_tool_and_active(root: Path):
     info = sessions.timing("session-fixture-0001", root=root)
     assert info["steps"] == 3
-    assert info["wall_s"] == 30.3
+    assert info["idle_inclusive_s"] == 30.3  # the old wall time: createdAt -> last event
+    # The fixture has no turn/start: active falls back to first step/start -> last event.
+    assert info["active_s"] == 29.3
     assert info["model_s"] == 18.0
     assert info["tool_s"] == 9.0
+    assert info["model_share"] == 0.61  # round(18.0 / 29.3, 2)
     assert info["title"] == "Fixture session renamed"
     assert info["createdAt"] == _bogota_iso(T0)
     assert info["cwd"] == "/tmp/fixture-repo"
     assert info["preset"] == "standard-light"
+
+
+def _place_two_turns(root: Path) -> None:
+    """A session with two turns separated by a long idle gap: it sits open 50 s before the
+    first prompt, turn 1 works 6.5 s, then 300 s of nothing (a headless task waiting for a
+    permission grant), turn 2 works 4 s. Times in epoch ms, T0 = createdAt."""
+    events = [
+        {"type": "session", "version": 4, "id": "session-two-turns-0001", "createdAt": T0,
+         "cwd": "/tmp/fixture-repo", "agentPreset": "standard-light"},
+        {"type": "turn/start", "seq": 1, "time": T0 + 50000, "data": {"turn": 1}},
+        {"type": "step/start", "seq": 2, "time": T0 + 50000, "data": {"turn": 1, "step": 1}},
+        {"type": "assistant/message", "seq": 3, "time": T0 + 53000,
+         "data": {"turn": 1, "step": 1,
+                  "message": {"role": "assistant",
+                              "content": [{"type": "text", "text": "Turn one answer."}]}}},
+        {"type": "tool/call", "seq": 4, "time": T0 + 53500,
+         "data": {"turn": 1, "step": 1, "callId": "call_b", "name": "bash",
+                  "arguments": "{\"command\":\"echo hi\"}"}},
+        {"type": "tool/result", "seq": 5, "time": T0 + 55500,
+         "data": {"turn": 1, "step": 1, "toolCallId": "call_b",
+                  "message": {"role": "tool", "toolCallId": "call_b",
+                              "content": [{"type": "text", "text": "hi"}]}}},
+        {"type": "step/end", "seq": 6, "time": T0 + 56000, "data": {"turn": 1, "step": 1}},
+        {"type": "turn/end", "seq": 7, "time": T0 + 56500,
+         "data": {"turn": 1, "reason": {"kind": "completed"}}},
+        # ... 300 s of nothing: the task waited for a permission grant ...
+        {"type": "turn/start", "seq": 8, "time": T0 + 356500, "data": {"turn": 2}},
+        {"type": "step/start", "seq": 9, "time": T0 + 356500, "data": {"turn": 2, "step": 1}},
+        {"type": "assistant/message", "seq": 10, "time": T0 + 359500,
+         "data": {"turn": 2, "step": 1,
+                  "message": {"role": "assistant",
+                              "content": [{"type": "text", "text": "Turn two answer."}]}}},
+        {"type": "step/end", "seq": 11, "time": T0 + 360000, "data": {"turn": 2, "step": 1}},
+        {"type": "turn/end", "seq": 12, "time": T0 + 360500,
+         "data": {"turn": 2, "reason": {"kind": "completed"}}},
+    ]
+    session_dir = root / "--tmp-fixture-repo--" / "session-two-turns-0001"
+    session_dir.mkdir(parents=True, exist_ok=True)
+    (session_dir / "session.v4.jsonl").write_text(
+        "\n".join(json.dumps(event) for event in events) + "\n")
+
+
+def test_timing_active_s_excludes_the_idle_gap(root: Path):
+    """Two turns separated by a 300 s gap: active_s counts only the turns (the gap and the
+    time before the first prompt are out), idle_inclusive_s counts from createdAt."""
+    _place_two_turns(root)
+    info = sessions.timing("session-two-turns-0001", root=root)
+    assert info["active_s"] == 10.5  # turn 1: 6.5 s + turn 2: 4 s; the 300 s gap is out
+    assert info["idle_inclusive_s"] == 360.5  # createdAt -> last event: the gap is in
+    assert info["idle_inclusive_s"] - info["active_s"] == 350.0  # 50 s before + 300 s gap
+    assert info["steps"] == 2
+    assert info["model_s"] == 6.0
+    assert info["tool_s"] == 2.0
+    assert info["model_share"] == 0.57  # round(6.0 / 10.5, 2)
 
 
 def test_timing_top_steps_and_tool_calls(root: Path):
@@ -160,7 +218,8 @@ def test_zstd_log_gives_the_same_numbers(tmp_path: Path, root: Path):
     reference = sessions.timing("session-fixture-0001", root=root)
     assert info["model_s"] == reference["model_s"] == 18.0
     assert info["tool_s"] == reference["tool_s"] == 9.0
-    assert info["wall_s"] == reference["wall_s"] == 30.3
+    assert info["idle_inclusive_s"] == reference["idle_inclusive_s"] == 30.3
+    assert info["active_s"] == reference["active_s"] == 29.3
 
 
 def test_fixture_is_valid_jsonl():
