@@ -23,6 +23,8 @@ Tools: `stack_status`, `task_start(repo, prompt)`, `task_resume(task_id, prompt,
 ## Permission relay
 
 Headless tasks run with `--approval-policy never`: there is no live approval channel, so a task that needs to write outside the repo just fails. `permission_denials` (in the `task_status`, `task_wait` and `task_final` payloads) scans the transcript for sandbox denials (`Permission denied`, `EACCES`, `EPERM`, `Operation not permitted`, `Read-only file system`, `[sandbox: file access denied`) and lists the denied paths, so Claude can see the wall.
+- Denied paths include RELATIVE ones (e.g. `'.git/FETCH_HEAD'` from a `git -C` fetch): they are resolved against the directory the command ran in — the `git -C <dir>` dir, a leading `cd <dir> &&`/`;`, or the task's repo — with `~` expanded; a denial whose path cannot be extracted at all is still reported with `path: null`, never dropped.
+- Every entry carries a `suggested_grant`: the `git -C`/`cd` dir for paths resolved from one, otherwise the nearest existing parent directory of the denied path — that is the directory to pass to `task_resume` as a grant.
 
 To get past it, Juan approves extra writable directories in the Claude chat, and Claude calls `task_resume(task_id, prompt, grant_dirs)`: the finished task is restarted under a new `task_id` in the same repo with `--session-id <old session>` (same dsh session, old transcript kept) and one `--add-dir <dir>` per grant, inserted before the final `-` of the dsh argv. The new task's meta records `resumed_from` and `grants`.
 

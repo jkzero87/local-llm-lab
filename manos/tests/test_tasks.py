@@ -466,6 +466,89 @@ def test_permission_denials_on_fake_transcript(tmp_path):
     assert "Permission denied" in denial["error"]
 
 
+def _fake_transcript(tmp_path, events) -> "tasks.parse_transcript result":
+    transcript = tmp_path / "transcript.jsonl"
+    transcript.write_text("\n".join(json.dumps(event) for event in events) + "\n")
+    return parse_transcript(transcript)
+
+
+def test_permission_denials_relative_path_from_git_c(tmp_path, monkeypatch):
+    # The real case: git -C ~/repo writes to a RELATIVE path '.git/FETCH_HEAD' in the denial.
+    fake_home = tmp_path / "home"
+    (fake_home / "data-engineer-prep" / ".git").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(fake_home))
+    info = _fake_transcript(tmp_path, [
+        {"type": "session", "sessionId": "session-rel"},
+        {"type": "tool_call", "callId": "r1", "tool": "bash",
+         "input": {"command": "git -C ~/data-engineer-prep fetch origin"}},
+        {"type": "tool_result", "callId": "r1", "status": "completed", "error": None,
+         "result": "[stderr]\nerror: cannot open '.git/FETCH_HEAD': Permission denied\n[exit code: 1]"},
+    ])
+    denials = permission_denials(info)
+    assert len(denials) == 1
+    denial = denials[0]
+    assert denial["tool"] == "bash"
+    assert denial["path"] == str(fake_home / "data-engineer-prep" / ".git" / "FETCH_HEAD")
+    assert denial["suggested_grant"] == str(fake_home / "data-engineer-prep")
+    assert denial["command"] == "git -C ~/data-engineer-prep fetch origin"
+    assert "Permission denied" in denial["error"]
+
+
+def test_permission_denials_relative_path_from_cd(tmp_path, monkeypatch):
+    fake_home = tmp_path / "home"
+    (fake_home / "x").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(fake_home))
+    info = _fake_transcript(tmp_path, [
+        {"type": "session", "sessionId": "session-cd"},
+        {"type": "tool_call", "callId": "r1", "tool": "bash",
+         "input": {"command": "cd ~/x && touch a.txt"}},
+        {"type": "tool_result", "callId": "r1", "status": "completed", "error": None,
+         "result": "[stderr]\ntouch: cannot touch 'a.txt': Permission denied\n[exit code: 1]"},
+    ])
+    denials = permission_denials(info)
+    assert len(denials) == 1
+    denial = denials[0]
+    assert denial["path"] == str(fake_home / "x" / "a.txt")
+    assert denial["suggested_grant"] == str(fake_home / "x")
+    assert denial["command"] == "cd ~/x && touch a.txt"
+
+
+def test_permission_denials_absolute_path_as_before(tmp_path):
+    target_dir = tmp_path / "grant" / "sub"
+    target_dir.mkdir(parents=True)
+    target = target_dir / "file.txt"
+    info = _fake_transcript(tmp_path, [
+        {"type": "session", "sessionId": "session-abs"},
+        {"type": "tool_call", "callId": "r1", "tool": "bash",
+         "input": {"command": f"echo ok > {target}"}},
+        {"type": "tool_result", "callId": "r1", "status": "completed", "error": None,
+         "result": f"[stderr]\nbash: line 1: {target}: Permission denied\n[exit code: 1]"},
+    ])
+    denials = permission_denials(info)
+    assert len(denials) == 1
+    denial = denials[0]
+    assert denial["path"] == str(target)
+    assert denial["suggested_grant"] == str(target_dir)
+    assert "Permission denied" in denial["error"]
+
+
+def test_permission_denials_without_any_path_is_still_reported(tmp_path):
+    info = _fake_transcript(tmp_path, [
+        {"type": "session", "sessionId": "session-nopath"},
+        {"type": "tool_call", "callId": "r1", "tool": "bash",
+         "input": {"command": "setcap cap_net_raw+ep /some/daemon"}},
+        {"type": "tool_result", "callId": "r1", "status": "completed", "error": None,
+         "result": "[stderr]\nsetcap: Operation not permitted\n[exit code: 1]"},
+    ])
+    denials = permission_denials(info)
+    assert len(denials) == 1
+    denial = denials[0]
+    assert denial["path"] is None
+    assert denial["suggested_grant"] is None
+    assert denial["command"] == "setcap cap_net_raw+ep /some/daemon"
+    assert "Operation not permitted" in denial["error"]
+
+
 def test_status_and_final_include_permission_denials(setup, tmp_path):
     manager, repo = setup
     clean = manager.start(str(repo), "no denial here")["task_id"]

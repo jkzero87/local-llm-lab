@@ -42,6 +42,11 @@ DENIAL_SIGNATURES = (
 )
 # Absolute paths a denial text mentions: /home/... or ~/...
 GRANT_PATH_RE = re.compile(r"(?:~|/home)/[A-Za-z0-9._/-]+")
+# Relative paths a denial text mentions, inside quotes: '.git/FETCH_HEAD', 'some/file.txt', 'a.txt'.
+RELATIVE_PATH_RE = re.compile(r"['\"`]([A-Za-z0-9._~/-]+)['\"`]")
+# Where the denied command ran: the dir after "git -C <dir>", or a leading "cd <dir> &&"/";".
+GIT_C_DIR_RE = re.compile(r"\bgit\s+-C\s+(?:'([^']+)'|\"([^\"]+)\"|(\S+))")
+CD_DIR_RE = re.compile(r"^\s*cd\s+(?:'([^']+)'|\"([^\"]+)\"|(\S+))\s*(?:&&|;|$)")
 
 # Default [grants].deny list when config.toml has no [grants] section.
 DEFAULT_GRANT_DENY = [
@@ -147,15 +152,80 @@ def _section(title: str, body: str, budget: int, tail_share: float = 0.0) -> str
     return head + body[:room] + f"\n... [TRUNCATED: {omitted} more chars of {title}]\n\n"
 
 
-def permission_denials(info: dict) -> list[dict]:
-    """Sandbox permission denials in a parsed transcript, de-duplicated by path.
+def _bash_command(call: dict) -> str:
+    """The call's bash input as text: input["command"] for the dict form, the string itself."""
+    args = call.get("input")
+    if isinstance(args, dict):
+        command = args.get("command")
+        return command if isinstance(command, str) else json.dumps(args, ensure_ascii=False)
+    if isinstance(args, str):
+        return args
+    return "" if args is None else str(args)
+
+
+def _nearest_existing_parent(path: str) -> str | None:
+    """Closest existing ancestor directory of path (path itself need not exist)."""
+    parent = os.path.dirname(path)
+    while parent and not os.path.isdir(parent):
+        parent = os.path.dirname(parent)
+    return parent or None
+
+
+def _command_dir(command: str, repo_dir: str | None) -> tuple[str | None, bool]:
+    """Directory a bash command ran in, as (dir, came_from_command).
+
+    Order: the dir after "git -C <dir>" in the command, then the dir of a
+    leading "cd <dir> &&"/"cd <dir>;", otherwise the task's repo_dir. ~ is
+    expanded with the real HOME. came_from_command tells whether dir was
+    taken from the command itself (vs. repo_dir).
+    """
+    match = GIT_C_DIR_RE.search(command)
+    if match:
+        return os.path.expanduser(next(g for g in match.groups() if g is not None)), True
+    match = CD_DIR_RE.match(command)
+    if match:
+        return os.path.expanduser(next(g for g in match.groups() if g is not None)), True
+    if repo_dir:
+        return repo_dir, False
+    return None, False
+
+
+def _relative_paths(text: str) -> list[str]:
+    """Quoted path-like tokens in a denial text: '.git/FETCH_HEAD', 'some/file.txt', 'a.txt'.
+
+    A token qualifies when it contains a "/" or ends in an extension-like
+    ".suffix"; tokens starting with / or ~ are skipped (GRANT_PATH_RE owns those).
+    """
+    found = []
+    for match in RELATIVE_PATH_RE.finditer(text):
+        token = match.group(1).rstrip(".,;:")
+        if not token or token.startswith(("/", "~")):
+            continue
+        if "/" in token or re.search(r"\.[A-Za-z0-9]+$", token):
+            found.append(token)
+    return found
+
+
+def permission_denials(info: dict, repo_dir: str | None = None) -> list[dict]:
+    """Sandbox permission denials in a parsed transcript, de-duplicated by (path, suggested_grant).
 
     Scans every tool call's error and result text for DENIAL_SIGNATURES and
-    extracts the absolute paths the denial mentions (/home/... or ~/...). One
-    entry per path — {"tool", "path", "error"} — where error is a clipped one
-    line snippet of the text that carried the signature.
+    extracts the paths the denial mentions, so a denial is never dropped:
+
+    - absolute (/home/...) and ~ paths, ~ expanded with the real HOME;
+    - RELATIVE paths (e.g. '.git/FETCH_HEAD'), resolved against the directory
+      the command ran in: the dir after "git -C <dir>", then a leading
+      "cd <dir> &&"/";" in the call input, otherwise repo_dir.
+
+    Each entry is {"tool", "path", "suggested_grant", "command", "error"}:
+    suggested_grant is the "git -C"/"cd" dir for paths resolved from one,
+    otherwise the nearest existing parent directory of the path; command is
+    the call's bash input clipped to 200 chars; error is a clipped one-line
+    snippet of the text that carried the signature. A call that matches a
+    signature but yields no path at all still gets one entry with path and
+    suggested_grant None.
     """
-    seen: set[str] = set()
+    seen: set[tuple[str | None, str | None]] = set()
     denials: list[dict] = []
     for call in info.get("calls", []):
         texts = []
@@ -169,12 +239,28 @@ def permission_denials(info: dict) -> list[dict]:
         if not any(signature in combined for signature in DENIAL_SIGNATURES):
             continue
         snippet = _clip(" ".join(combined.split()), 300)
+        raw_command = _bash_command(call)
+        command = _clip(raw_command, 200)
+        work_dir, from_command = _command_dir(raw_command, repo_dir)
+        found: list[tuple[str | None, str | None]] = []
         for match in GRANT_PATH_RE.finditer(combined):
-            path = match.group(0).rstrip(".,;:")
-            if not path or path in seen:
+            path = os.path.expanduser(match.group(0).rstrip(".,;:"))
+            if not path:
                 continue
-            seen.add(path)
-            denials.append({"tool": call.get("tool"), "path": path, "error": snippet})
+            found.append((path, _nearest_existing_parent(path)))
+        if work_dir:
+            for token in _relative_paths(combined):
+                path = os.path.join(work_dir, token)
+                grant = work_dir if from_command else _nearest_existing_parent(path)
+                found.append((path, grant))
+        if not found:
+            found.append((None, None))
+        for path, grant in found:
+            if (path, grant) in seen:
+                continue
+            seen.add((path, grant))
+            denials.append({"tool": call.get("tool"), "path": path, "suggested_grant": grant,
+                            "command": command, "error": snippet})
     return denials
 
 
@@ -522,7 +608,7 @@ class TaskManager:
             "tool_calls": len(info["calls"]),
             "last_tool": info["calls"][-1]["tool"] if info["calls"] else None,
             "session_id": info["session_id"],
-            "permission_denials": permission_denials(info),
+            "permission_denials": permission_denials(info, repo_dir=meta["repo"]),
         }
         if meta.get("note"):
             result["note"] = meta["note"]
@@ -561,7 +647,7 @@ class TaskManager:
             "elapsed_s": st["elapsed_s"],
             "tool_calls": st["tool_calls"],
             "final_text": final_text,
-            "permission_denials": permission_denials(info),
+            "permission_denials": permission_denials(info, repo_dir=meta["repo"]),
             "commits": commits,
             "uncommitted": uncommitted,
         }
