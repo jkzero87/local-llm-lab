@@ -71,6 +71,10 @@ deny = [
   "~/.local/share/keyrings",
   "/",
 ]
+# Denial noise: a tool call whose ONLY signature-matching transcript lines contain one of
+# these strings is not reported in permission_denials (e.g. the credential-storage lock
+# bwrap prints even when nothing the task needed was denied).
+benign = ["unable to get credential storage lock"]
 
 # tablero: progress monitor on 127.0.0.1 only. manos posts start/progress/end events;
 # if the service is down the posts fail silently and tasks run as usual.

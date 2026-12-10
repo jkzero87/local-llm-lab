@@ -24,6 +24,7 @@ import subprocess
 import threading
 import time
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 
 from checker import CheckRejected, resolve_repo
@@ -57,6 +58,51 @@ DEFAULT_GRANT_DENY = [
 
 class TaskError(ValueError):
     """A task request that manos refuses."""
+
+
+def _overlay_efforts(overlay: Path) -> list[str]:
+    """The reasoningEfforts keys the overlay's model rows list, read from the file itself.
+
+    The headless profile has no reasoning-effort flag, so a per-task `effort` is served by
+    copying the --patch overlay and replacing the agent-default-model value; the valid set
+    is whatever the overlay's reasoningEfforts blocks list (never hardcoded here).
+    """
+    lines = overlay.read_text(errors="replace").splitlines()
+    for index, line in enumerate(lines):
+        if line.strip().startswith("reasoningEfforts:"):
+            base = len(line) - len(line.lstrip())
+            efforts: list[str] = []
+            for follow in lines[index + 1:]:
+                if not follow.strip():
+                    continue
+                if len(follow) - len(follow.lstrip()) <= base:
+                    break
+                efforts.append(follow.strip().split(":", 1)[0])
+            return efforts
+    return []
+
+
+def _overlay_with_effort(text: str, effort: str) -> str:
+    """The overlay text with every agent-default-model `reasoningEffort:` value replaced.
+
+    Only lines of the `- id: agent-default-model` row are touched (exact line match);
+    anything else in the file is copied verbatim.
+    """
+    out: list[str] = []
+    in_agent_row = False
+    replaced = 0
+    for line in text.splitlines():
+        if line.startswith("- id: "):
+            in_agent_row = line[len("- id: "):].strip() == "agent-default-model"
+        if in_agent_row and re.fullmatch(r"\s*reasoningEffort:\s*\S.*", line):
+            indent = line[: len(line) - len(line.lstrip())]
+            out.append(f"{indent}reasoningEffort: {effort}")
+            replaced += 1
+            continue
+        out.append(line)
+    if not replaced:
+        raise TaskError("the overlay has no reasoningEffort line in the agent-default-model row")
+    return "\n".join(out) + "\n"
 
 
 def _now_iso() -> str:
@@ -206,7 +252,7 @@ def _relative_paths(text: str) -> list[str]:
     return found
 
 
-def permission_denials(info: dict, repo_dir: str | None = None) -> list[dict]:
+def permission_denials(info: dict, repo_dir: str | None = None, benign: Sequence[str] = ()) -> list[dict]:
     """Sandbox permission denials in a parsed transcript, de-duplicated by (path, suggested_grant).
 
     Scans every tool call's error and result text for DENIAL_SIGNATURES and
@@ -217,13 +263,18 @@ def permission_denials(info: dict, repo_dir: str | None = None) -> list[dict]:
       the command ran in: the dir after "git -C <dir>", then a leading
       "cd <dir> &&"/";" in the call input, otherwise repo_dir.
 
+    A call whose ONLY signature-matching lines contain one of the `benign`
+    strings (config.toml [grants].benign) is skipped: noise like the
+    credential-storage lock is not a wall the task needs a grant for.
+
     Each entry is {"tool", "path", "suggested_grant", "command", "error"}:
     suggested_grant is the "git -C"/"cd" dir for paths resolved from one,
     otherwise the nearest existing parent directory of the path; command is
-    the call's bash input clipped to 200 chars; error is a clipped one-line
-    snippet of the text that carried the signature. A call that matches a
-    signature but yields no path at all still gets one entry with path and
-    suggested_grant None.
+    the call's bash input clipped to 200 chars; error is the signature
+    line(s) with one line of context before and after, clipped to 300 chars
+    (not the start of the whole output). A call that matches a signature but
+    yields no path at all still gets one entry with path and suggested_grant
+    None.
     """
     seen: set[tuple[str | None, str | None]] = set()
     denials: list[dict] = []
@@ -236,9 +287,17 @@ def permission_denials(info: dict, repo_dir: str | None = None) -> list[dict]:
         if result is not None:
             texts.append(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False))
         combined = "\n".join(texts)
-        if not any(signature in combined for signature in DENIAL_SIGNATURES):
+        lines = combined.splitlines()
+        sig_lines = [i for i, line in enumerate(lines)
+                     if any(signature in line for signature in DENIAL_SIGNATURES)]
+        if not sig_lines:
             continue
-        snippet = _clip(" ".join(combined.split()), 300)
+        if benign and all(any(entry in lines[i] for entry in benign) for i in sig_lines):
+            continue
+        context: set[int] = set()
+        for i in sig_lines:
+            context.update((i - 1, i, i + 1))
+        snippet = _clip("\n".join(lines[i] for i in sorted(context) if 0 <= i < len(lines)), 300)
         raw_command = _bash_command(call)
         command = _clip(raw_command, 200)
         work_dir, from_command = _command_dir(raw_command, repo_dir)
@@ -403,14 +462,18 @@ class TaskManager:
             command[command.index("--permission-mode") + 1] = dsh.get("read_only_permission_mode", "read-only")
         return [*dsh.get("wrapper", []), *command]
 
-    def start(self, repo: str, prompt: str) -> dict:
-        return self._start(repo, prompt)
+    def start(self, repo: str, prompt: str, effort: str | None = None) -> dict:
+        return self._start(repo, prompt, effort=effort)
 
     def _start(self, repo: str, prompt: str, extra_argv: list[str] | None = None,
-               resumed_from: str | None = None, grants: list[str] | None = None) -> dict:
+               resumed_from: str | None = None, grants: list[str] | None = None,
+               effort: str | None = None) -> dict:
         """Launch one task. extra_argv is inserted before the final "-" of the dsh
         argv (task_resume uses it for --session-id and --add-dir); resumed_from and
-        grants are recorded in the meta of a resumed task."""
+        grants are recorded in the meta of a resumed task. effort: when given, the
+        --patch overlay is copied to runs/<task_id>/overlay.yml with the
+        agent-default-model reasoningEffort value replaced, and that copy is passed
+        to this task only; the effort is recorded in the meta."""
         try:
             repo_path = resolve_repo(repo, [*self.config["allowed_repos"], *self.config.get("read_only_repos", [])])
         except CheckRejected as error:
@@ -418,6 +481,19 @@ class TaskManager:
         read_only = repo_path in self._read_only_paths()
         if not prompt or not prompt.strip():
             raise TaskError("prompt is empty")
+        overlay_src: Path | None = None
+        if effort is not None:
+            command_cfg = list(self.config["dsh"]["command"])
+            if "--patch" not in command_cfg:
+                raise TaskError("effort needs a --patch overlay in the [dsh] command")
+            overlay_src = Path(command_cfg[command_cfg.index("--patch") + 1].replace("{manos_dir}", str(self.manos_dir)))
+            if not overlay_src.is_file():
+                raise TaskError(f"overlay {overlay_src} not found")
+            valid = _overlay_efforts(overlay_src)
+            if not valid:
+                raise TaskError(f"cannot read a reasoningEfforts list from {overlay_src}")
+            if effort not in valid:
+                raise TaskError(f"unknown reasoning effort {effort!r}; valid efforts: {', '.join(valid)}")
         wrapper = self.config["dsh"].get("wrapper", [])
         if "--tmpfs" in wrapper and Path("/tmp") in (repo_path, *repo_path.parents):
             raise TaskError(f"repo {repo_path} is under /tmp, which the task wrapper replaces with a private tmpfs")
@@ -437,6 +513,11 @@ class TaskManager:
 
             dsh = self.config["dsh"]
             argv = self._command(read_only)
+            if effort is not None:
+                # Per-task overlay: same file, agent-default-model reasoningEffort replaced.
+                task_overlay = run_dir / "overlay.yml"
+                task_overlay.write_text(_overlay_with_effort(overlay_src.read_text(), effort))
+                argv[argv.index("--patch") + 1] = str(task_overlay)
             if extra_argv:
                 # The last argv element is the "-" stdin marker: extra options go before it.
                 if argv[-1:] == ["-"]:
@@ -478,6 +559,8 @@ class TaskManager:
             if resumed_from is not None:
                 meta["resumed_from"] = resumed_from
                 meta["grants"] = grants or []
+            if effort is not None:
+                meta["effort"] = effort
             deadline_ts = meta["start_ts"] + float(self.config["task_timeout_min"]) * 60
             meta["deadline_ts"] = deadline_ts
             meta["deadline"] = dt.datetime.fromtimestamp(deadline_ts).astimezone().isoformat(timespec="seconds")
@@ -500,12 +583,13 @@ class TaskManager:
             result["grants"] = grants or []
         return result
 
-    def resume(self, task_id: str, prompt: str, grant_dirs: list[str]) -> dict:
+    def resume(self, task_id: str, prompt: str, grant_dirs: list[str], effort: str | None = None) -> dict:
         """Start a finished task again in the same dsh session, with --add-dir grants.
 
         The old task must not be running and must have a session_id. The new task
         gets a new task_id in the same repo and its meta records resumed_from and
-        grants. Grants are per invocation: repeat them on every resume.
+        grants. Grants are per invocation: repeat them on every resume. effort works
+        as in start: a per-task copy of the --patch overlay, recorded in the meta.
         """
         meta = self._refresh(task_id)
         if meta["status"] in ("running", "stopping"):
@@ -518,7 +602,7 @@ class TaskManager:
         for grant in grants:
             extra_argv += ["--add-dir", str(grant)]
         return self._start(meta["repo"], prompt, extra_argv=extra_argv,
-                           resumed_from=task_id, grants=[str(grant) for grant in grants])
+                           resumed_from=task_id, grants=[str(grant) for grant in grants], effort=effort)
 
     def _watch(self, task_id: str, proc: subprocess.Popen) -> None:
         try:
@@ -590,6 +674,11 @@ class TaskManager:
         return self.status(task_id)
 
     # ----- views ----------------------------------------------------------
+    def _benign(self) -> list[str]:
+        """[grants].benign: denial signature lines that are noise, not real walls."""
+        grants = self.config.get("grants") or {}
+        return [str(entry) for entry in grants.get("benign") or []]
+
     def status(self, task_id: str) -> dict:
         meta = self._refresh(task_id)
         info = parse_transcript(self.runs / task_id / "transcript.jsonl")
@@ -608,7 +697,7 @@ class TaskManager:
             "tool_calls": len(info["calls"]),
             "last_tool": info["calls"][-1]["tool"] if info["calls"] else None,
             "session_id": info["session_id"],
-            "permission_denials": permission_denials(info, repo_dir=meta["repo"]),
+            "permission_denials": permission_denials(info, repo_dir=meta["repo"], benign=self._benign()),
         }
         if meta.get("note"):
             result["note"] = meta["note"]
@@ -647,7 +736,7 @@ class TaskManager:
             "elapsed_s": st["elapsed_s"],
             "tool_calls": st["tool_calls"],
             "final_text": final_text,
-            "permission_denials": permission_denials(info, repo_dir=meta["repo"]),
+            "permission_denials": permission_denials(info, repo_dir=meta["repo"], benign=self._benign()),
             "commits": commits,
             "uncommitted": uncommitted,
         }

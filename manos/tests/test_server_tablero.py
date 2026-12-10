@@ -1,4 +1,4 @@
-"""task_start warns before launching a task that will not fit; task_wait blocks on tablero."""
+"""task_start warns but still starts a task that will not fit; task_wait blocks on tablero."""
 
 import subprocess
 import sys
@@ -94,14 +94,15 @@ def restore_config():
     server.reload_config()
 
 
-def test_task_start_refuses_when_p75_exceeds_available(tmp_path, monkeypatch, tablero):
+def test_task_start_warns_but_starts_when_p75_exceeds_available(tmp_path, monkeypatch, tablero):
     url, _ = tablero
-    repo, manos_dir = setup_manos(tmp_path, monkeypatch, url)
+    repo, _ = setup_manos(tmp_path, monkeypatch, url)
     out = call(server.task_start, repo=str(repo), prompt="do it")
-    assert out["started"] is False
+    assert "task_id" in out
     assert "exceeds" in out["warning"]
     assert out["estimate"]["n"] == 3 and out["estimate"]["p75"] == 600
-    assert not (manos_dir / "runs").exists() or not any((manos_dir / "runs").iterdir())
+    finish(out["task_id"])
+    # force is still accepted, for compatibility: it no longer changes anything.
     forced = call(server.task_start, repo=str(repo), prompt="do it", force=True)
     assert "task_id" in forced and "exceeds" in forced["warning"]
     finish(forced["task_id"])
@@ -117,7 +118,8 @@ def test_task_start_fits_with_available_min(tmp_path, monkeypatch, tablero):
     assert out["estimate"]["fits"] is True
     finish(out["task_id"])
     out = call(server.task_start, repo=str(repo), prompt="do it", available_min=5)
-    assert out["started"] is False
+    assert "task_id" in out and "exceeds" in out["warning"]
+    finish(out["task_id"])
 
 
 def test_task_start_without_tablero_section(tmp_path, monkeypatch):

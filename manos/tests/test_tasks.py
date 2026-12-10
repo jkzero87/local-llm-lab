@@ -609,3 +609,162 @@ def test_resume_argv_contains_session_id_and_add_dir_before_dash(setup, tmp_path
     assert meta["grants"] == [str(grant.resolve())]
     assert new["resumed_from"] == old_id and new["grants"] == [str(grant.resolve())]
     assert wait(manager, new_id)["status"] == "done"
+
+
+# ----- per-task reasoning effort, wait_s, estimate warning, benign denials -----
+
+OVERLAY_YML = """\
+# Per-test overlay: one model with a reasoningEfforts list and the agent-default-model row.
+- id: llm-pi-ai
+  config:
+    providers:
+      basalt-local:
+        models:
+          - id: qwen4-35b-a3b-nvfp4
+            name: test
+            reasoningEfforts:
+              off: "off"
+              low: low
+              high: high
+              xhigh: xhigh
+- id: agent-default-model
+  config:
+    provider: basalt-local
+    model: qwen4-35b-a3b-nvfp4
+    reasoningEffort: high
+"""
+
+
+def test_effort_writes_a_per_task_overlay_and_refuses_unknown(setup, tmp_path):
+    manager, repo = setup
+    overlay = tmp_path / "overlay.yml"
+    overlay.write_text(OVERLAY_YML)
+    manager.config["dsh"]["command"] = [*manager.config["dsh"]["command"], "--patch", str(overlay)]
+    # An unknown effort is refused before anything starts, with the valid list.
+    with pytest.raises(TaskError, match="unknown reasoning effort 'turbo'; valid efforts: off, low, high, xhigh"):
+        manager.start(str(repo), "x", effort="turbo")
+    assert manager.running_task() is None
+    assert not list(manager.runs.glob("*/meta.json"))
+    # A valid effort: the --patch overlay is copied into the run dir with the value replaced.
+    task_id = manager.start(str(repo), "edit things", effort="low")["task_id"]
+    assert wait(manager, task_id)["status"] == "done"
+    task_overlay = manager.runs / task_id / "overlay.yml"
+    text = task_overlay.read_text()
+    assert "reasoningEffort: low" in text
+    assert "reasoningEfforts:" in text  # the rest of the overlay is copied unchanged
+    meta = json.loads((manager.runs / task_id / "meta.json").read_text())
+    assert meta["effort"] == "low"
+    assert meta["command"][meta["command"].index("--patch") + 1] == str(task_overlay)
+    assert "reasoningEffort: high" in overlay.read_text()  # the base overlay is untouched
+    # resume honours effort the same way
+    new_id = manager.resume(task_id, "continue", [], effort="off")["task_id"]
+    assert wait(manager, new_id)["status"] == "done"
+    assert "reasoningEffort: off" in (manager.runs / new_id / "overlay.yml").read_text()
+    new_meta = json.loads((manager.runs / new_id / "meta.json").read_text())
+    assert new_meta["effort"] == "off"
+
+
+def test_effort_refused_without_patch_overlay(setup):
+    manager, repo = setup  # no --patch in the command
+    with pytest.raises(TaskError, match="--patch"):
+        manager.start(str(repo), "x", effort="low")
+
+
+@pytest.fixture()
+def server_tools(monkeypatch):
+    """The server module with CONFIG_PATH under test control; the real config is restored after."""
+    import server
+    original = server.CONFIG_PATH
+    yield server
+    monkeypatch.setattr(server, "CONFIG_PATH", original)
+    server.reload_config()
+
+
+def _server_config(tmp_path, repo, fake, tablero_section=""):
+    path = tmp_path / "server_config.toml"
+    path.write_text(
+        f'allowed_repos = ["{repo}"]\nread_only_repos = []\n'
+        'basalt_url = "http://127.0.0.1:1"\nreport_cap_chars = 3000\ntask_timeout_min = 5\n'
+        f'[dsh]\ncommand = ["{sys.executable}", "{fake}"]\n'
+        + tablero_section
+    )
+    return path
+
+
+def test_wait_s_returns_final_payload_for_a_fast_task(setup, tmp_path, monkeypatch, server_tools):
+    server = server_tools
+    manager, repo = setup
+    fake = tmp_path / "fake_dsh.py"
+    monkeypatch.setattr(server, "CONFIG_PATH", _server_config(tmp_path, repo, fake))
+    monkeypatch.setattr(server, "TASKS", manager)
+    out = getattr(server.task_start, "fn", server.task_start)(repo=str(repo), prompt="quick", wait_s=3)
+    assert out["status"] == "done"
+    assert out.get("final_text") == "All done."
+    assert "task_id" in out
+
+
+def test_wait_s_returns_start_payload_for_a_slow_task(setup, tmp_path, monkeypatch, server_tools):
+    server = server_tools
+    manager, repo = setup
+    fake = tmp_path / "fake_dsh.py"
+    monkeypatch.setattr(server, "CONFIG_PATH", _server_config(tmp_path, repo, fake))
+    monkeypatch.setattr(server, "TASKS", manager)
+    # The fake sleeps 60 s on a "sleep" prompt: wait_s expires while it runs.
+    out = getattr(server.task_start, "fn", server.task_start)(repo=str(repo), prompt="sleep a bit", wait_s=2)
+    assert "task_id" in out and out["status"] == "running"
+    assert out.get("reason") == "timeout" and out.get("source") == "manos"
+    assert out["elapsed_s"] >= 1.5
+    assert manager.stop(out["task_id"])["status"] == "stopped"
+
+
+def test_estimate_over_budget_starts_with_warning(setup, tmp_path, monkeypatch, server_tools):
+    server = server_tools
+    manager, repo = setup
+    fake = tmp_path / "fake_dsh.py"
+    # An unreachable tablero: estimate_for is stubbed, the Pulse thread only fails silently.
+    monkeypatch.setattr(server, "CONFIG_PATH",
+                        _server_config(tmp_path, repo, fake, '[tablero]\nurl = "http://127.0.0.1:9"\npulse_s = 60\n'))
+    monkeypatch.setattr(server, "TASKS", manager)
+    monkeypatch.setattr(server, "estimate_for",
+                        lambda *args, **kwargs: {"n": 3, "p75": 600, "fits": False, "level": 1})
+    out = getattr(server.task_start, "fn", server.task_start)(repo=str(repo), prompt="do it", available_min=0.1)
+    assert "task_id" in out and out.get("started") is not False  # it starts, no refusal
+    assert "exceeds" in out["warning"]
+    assert out["estimate"] == {"n": 3, "p75": 600, "fits": False, "level": 1}
+    assert wait(manager, out["task_id"])["status"] == "done"
+
+
+def test_benign_denials_skipped_while_real_ones_kept(tmp_path, monkeypatch):
+    fake_home = tmp_path / "home"
+    (fake_home / "work").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(fake_home))
+    info = _fake_transcript(tmp_path, [
+        {"type": "session", "sessionId": "session-benign"},
+        {"type": "tool_call", "callId": "b1", "tool": "bash", "input": {"command": "git fetch origin"}},
+        {"type": "tool_result", "callId": "b1", "status": "completed", "error": None,
+         "result": "[stderr]\nbwrap: unable to get credential storage lock: Permission denied\n[exit code: 1]"},
+        {"type": "tool_call", "callId": "b2", "tool": "bash", "input": {"command": "cd ~/work && touch a.txt"}},
+        {"type": "tool_result", "callId": "b2", "status": "completed", "error": None,
+         "result": "[stderr]\ntouch: cannot touch 'a.txt': Permission denied\n[exit code: 1]"},
+    ])
+    benign = ["unable to get credential storage lock"]
+    denials = permission_denials(info, benign=benign)
+    assert len(denials) == 1  # the credential-lock noise is gone, the real wall stays
+    assert denials[0]["command"] == "cd ~/work && touch a.txt"
+    assert denials[0]["path"] == str(fake_home / "work" / "a.txt")
+    assert len(permission_denials(info)) == 2  # without the list, both are reported
+
+
+def test_denial_error_is_signature_lines_with_context(tmp_path):
+    info = _fake_transcript(tmp_path, [
+        {"type": "session", "sessionId": "session-snippet"},
+        {"type": "tool_call", "callId": "s1", "tool": "bash", "input": {"command": "echo hi && touch /x/y.txt"}},
+        {"type": "tool_result", "callId": "s1", "status": "completed", "error": None,
+         "result": "line before\nsome noise\nbash: cannot create /x/y.txt: Permission denied\n[exit code: 1]\ntrailing noise\nmore noise"},
+    ])
+    denial = permission_denials(info)[0]
+    assert "Permission denied" in denial["error"]
+    assert "some noise" in denial["error"]  # one line of context before
+    assert "[exit code: 1]" in denial["error"]  # one line of context after
+    assert "line before" not in denial["error"]  # two lines before are out
+    assert "more noise" not in denial["error"]  # two lines after are out
