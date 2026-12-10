@@ -1,6 +1,6 @@
 """manos: MCP server (stdio) that lets Claude hand tasks to the local dsh agent.
 
-Tools: stack_status, task_start, task_status, task_report, task_stop, check.
+Tools: stack_status, task_start, task_resume, task_status, task_report, task_stop, check.
 Configuration lives in config.toml next to this file and is re-read on every tool call;
 run state in runs/.
 """
@@ -87,7 +87,8 @@ mcp = MCPServer(
         "Flow: stack_status -> task_start(repo, prompt) -> task_wait (blocks up to 120 s, returns status, percent and ETA; repeat while running) -> task_final (or task_report for the full call log) -> verify with check. "
         "Only one task runs at a time. Repos must be in allowed_repos or read_only_repos; in a read-only repo the "
         "agent can read and run commands but cannot write files. The local model is small: give one concrete, "
-        "self-contained task per prompt with explicit file paths and a clear stop condition. task_start refuses a task whose estimated p75 duration exceeds the available time; split it, pass available_min, or retry with force=true."
+        "self-contained task per prompt with explicit file paths and a clear stop condition. task_start refuses a task whose estimated p75 duration exceeds the available time; split it, pass available_min, or retry with force=true. "
+        "task_resume(task_id, prompt, grant_dirs) continues a finished task in the same dsh session: grant_dirs are extra writable directories Juan approved in the chat for that task; the grants last for that invocation only and must be repeated on every resume."
     ),
 )
 
@@ -167,6 +168,46 @@ def task_start(repo: str, prompt: str, available_min: float | None = None, force
 
 
 @mcp.tool()
+def task_resume(task_id: str, prompt: str, grant_dirs: list[str] = [], available_min: float | None = None) -> dict:
+    """Resume a finished task in the same dsh session with extra writable directories.
+
+    task_id: the finished task to resume; it must not be running and must have a session_id.
+    prompt: the follow-up instruction for the local agent; the old transcript stays in the session.
+    grant_dirs: extra writable directories for this invocation only (dsh --add-dir). They must have
+    been approved by Juan in the chat for this task. Grants last for this invocation only: repeat
+    them on every resume. Each must be an existing directory inside $HOME, not $HOME itself, and
+    must not cover or sit inside a [grants].deny entry.
+    available_min: optional time budget for the fit estimate; when the estimated p75 duration
+    exceeds it a warning is returned, but the task still starts.
+    """
+    reload_config()
+    grant_dirs = list(grant_dirs)
+    estimate = warning = None
+    tablero = CONFIG.get("tablero") or {}
+    if tablero.get("url"):
+        try:
+            repo_path = resolve_repo(TASKS._read_meta(task_id)["repo"], [*CONFIG["allowed_repos"], *CONFIG["read_only_repos"]])
+        except (CheckRejected, TaskError):
+            repo_path = None
+        if repo_path is not None:
+            available_s = float(CONFIG["task_timeout_min"]) * 60
+            if available_min is not None:
+                available_s = min(available_s, float(available_min) * 60)
+            read_only = repo_path in TASKS._read_only_paths()
+            estimate = estimate_for(tablero["url"], repo_path.name, read_only, prompt_steps(prompt), available_s)
+            warning = fit_warning(estimate, available_s)
+    try:
+        result = TASKS.resume(task_id, prompt, grant_dirs)
+    except TaskError as error:
+        return _warn({"error": str(error), **_repos()})
+    if estimate is not None:
+        result["estimate"] = estimate
+    if warning:
+        result["warning"] = warning
+    return _warn(result)
+
+
+@mcp.tool()
 def task_status(task_id: str) -> dict:
     """Return running/done/failed/stopped, elapsed seconds, tool-call count and last tool name."""
     reload_config()
@@ -192,7 +233,12 @@ def task_wait(task_id: str, timeout_s: float = 120, delta: float = 1.0) -> dict:
         view = wait_view(url, task_id, timeout_s, delta)
         if view is not None:
             keys = ("status", "pct", "eta_s", "eta_range", "elapsed_s", "tool_calls", "step", "steps_total", "overrun", "reason")
-            return _warn({"task_id": task_id, **{k: view.get(k) for k in keys}, "source": "tablero"})
+            denials = view.get("permission_denials")
+            if denials is None:
+                # Tablero's wait view may not carry it: read it from the task itself.
+                denials = TASKS.status(task_id).get("permission_denials", [])
+            return _warn({"task_id": task_id, **{k: view.get(k) for k in keys},
+                          "permission_denials": denials or [], "source": "tablero"})
     deadline = time.time() + timeout_s
     while True:
         try:

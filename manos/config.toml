@@ -56,6 +56,22 @@ DSH_HOME = "/home/jkzero/.local/share/deepseek-harness"
 # tsx resolves the repo's path aliases only through this tsconfig when cwd is elsewhere.
 TSX_TSCONFIG_PATH = "/home/jkzero/deepseek-harness-worktrees/manos-runtime/tsconfig.json"
 
+# Permission relay: extra writable directories for a resumed headless task (task_resume ->
+# dsh --add-dir). A grant is refused when it equals, covers, or sits inside one of these
+# entries. NOTE: grants are per invocation — dsh applies --add-dir to one invocation only,
+# so every resume must repeat the grants it needs.
+[grants]
+deny = [
+  "~",
+  "~/.ssh",
+  "~/.gnupg",
+  "~/.config/Claude",
+  "~/.config/claude-desktop",
+  "~/.dsh",
+  "~/.local/share/keyrings",
+  "/",
+]
+
 # tablero: progress monitor on 127.0.0.1 only. manos posts start/progress/end events;
 # if the service is down the posts fail silently and tasks run as usual.
 [tablero]

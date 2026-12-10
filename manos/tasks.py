@@ -31,6 +31,24 @@ from tablero_emit import Pulse, prompt_steps
 
 EXIT_MARKER = re.compile(r"\[exit code: (-?\d+)\]")
 
+# Signatures of sandbox permission denials, seen in dsh --json transcripts and plain stderr.
+DENIAL_SIGNATURES = (
+    "Permission denied",
+    "EACCES",
+    "EPERM",
+    "Operation not permitted",
+    "Read-only file system",
+    "[sandbox: file access denied",
+)
+# Absolute paths a denial text mentions: /home/... or ~/...
+GRANT_PATH_RE = re.compile(r"(?:~|/home)/[A-Za-z0-9._/-]+")
+
+# Default [grants].deny list when config.toml has no [grants] section.
+DEFAULT_GRANT_DENY = [
+    "~", "~/.ssh", "~/.gnupg", "~/.config/Claude", "~/.config/claude-desktop",
+    "~/.dsh", "~/.local/share/keyrings", "/",
+]
+
 
 class TaskError(ValueError):
     """A task request that manos refuses."""
@@ -129,6 +147,37 @@ def _section(title: str, body: str, budget: int, tail_share: float = 0.0) -> str
     return head + body[:room] + f"\n... [TRUNCATED: {omitted} more chars of {title}]\n\n"
 
 
+def permission_denials(info: dict) -> list[dict]:
+    """Sandbox permission denials in a parsed transcript, de-duplicated by path.
+
+    Scans every tool call's error and result text for DENIAL_SIGNATURES and
+    extracts the absolute paths the denial mentions (/home/... or ~/...). One
+    entry per path — {"tool", "path", "error"} — where error is a clipped one
+    line snippet of the text that carried the signature.
+    """
+    seen: set[str] = set()
+    denials: list[dict] = []
+    for call in info.get("calls", []):
+        texts = []
+        error = call.get("error")
+        if error is not None:
+            texts.append(error if isinstance(error, str) else json.dumps(error, ensure_ascii=False))
+        result = call.get("result")
+        if result is not None:
+            texts.append(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False))
+        combined = "\n".join(texts)
+        if not any(signature in combined for signature in DENIAL_SIGNATURES):
+            continue
+        snippet = _clip(" ".join(combined.split()), 300)
+        for match in GRANT_PATH_RE.finditer(combined):
+            path = match.group(0).rstrip(".,;:")
+            if not path or path in seen:
+                continue
+            seen.add(path)
+            denials.append({"tool": call.get("tool"), "path": path, "error": snippet})
+    return denials
+
+
 def call_line(index: int, call: dict) -> str:
     args = call["input"]
     args_text = json.dumps(args, ensure_ascii=False) if not isinstance(args, str) else args
@@ -223,6 +272,41 @@ class TaskManager:
     def _read_only_paths(self) -> set[Path]:
         return {Path(os.path.expanduser(r)).resolve() for r in self.config.get("read_only_repos", [])}
 
+    # ----- grants ---------------------------------------------------------
+    def _grant_deny(self) -> list[Path]:
+        deny = (self.config.get("grants") or {}).get("deny") or DEFAULT_GRANT_DENY
+        return [Path(os.path.expanduser(entry)).resolve() for entry in deny]
+
+    def validate_grants(self, dirs: list[str]) -> list[Path]:
+        """Resolve the grant dirs of a task_resume, or raise TaskError with the reason.
+
+        Each dir must be an absolute path (or a ~ path), resolve to an existing
+        directory, be inside $HOME without being $HOME itself, and not cover or
+        sit inside a [grants].deny entry. The ~ and / entries are compared by
+        equality and containment only, since every grant lives under $HOME.
+        """
+        home = Path.home().resolve()
+        root = Path("/").resolve()
+        deny = self._grant_deny()
+        validated: list[Path] = []
+        for entry in dirs:
+            if not entry or not (entry.startswith("/") or entry.startswith("~")):
+                raise TaskError(f"grant {entry!r}: must be an absolute path or a ~ path")
+            path = Path(os.path.expanduser(entry)).resolve()
+            if not path.is_dir():
+                raise TaskError(f"grant {entry!r}: {path} is not an existing directory")
+            if path == home:
+                raise TaskError(f"grant {entry!r}: $HOME itself cannot be granted")
+            if not path.is_relative_to(home):
+                raise TaskError(f"grant {entry!r}: {path} is not inside $HOME ({home})")
+            for denied in deny:
+                if denied.is_relative_to(path):
+                    raise TaskError(f"grant {entry!r}: would cover the denied path {denied}")
+                if denied != home and denied != root and path.is_relative_to(denied):
+                    raise TaskError(f"grant {entry!r}: {path} is inside the denied path {denied}")
+            validated.append(path)
+        return validated
+
     def _command(self, read_only: bool) -> list[str]:
         """The dsh argv; for a read-only repo, `--permission-mode` is switched to the read-only preset."""
         dsh = self.config["dsh"]
@@ -234,6 +318,13 @@ class TaskManager:
         return [*dsh.get("wrapper", []), *command]
 
     def start(self, repo: str, prompt: str) -> dict:
+        return self._start(repo, prompt)
+
+    def _start(self, repo: str, prompt: str, extra_argv: list[str] | None = None,
+               resumed_from: str | None = None, grants: list[str] | None = None) -> dict:
+        """Launch one task. extra_argv is inserted before the final "-" of the dsh
+        argv (task_resume uses it for --session-id and --add-dir); resumed_from and
+        grants are recorded in the meta of a resumed task."""
         try:
             repo_path = resolve_repo(repo, [*self.config["allowed_repos"], *self.config.get("read_only_repos", [])])
         except CheckRejected as error:
@@ -260,6 +351,12 @@ class TaskManager:
 
             dsh = self.config["dsh"]
             argv = self._command(read_only)
+            if extra_argv:
+                # The last argv element is the "-" stdin marker: extra options go before it.
+                if argv[-1:] == ["-"]:
+                    argv = [*argv[:-1], *extra_argv, "-"]
+                else:
+                    argv = [*argv, *extra_argv]
             command = argv[len(dsh.get("wrapper", [])):]
             env = dict(os.environ)
             env.update(dsh.get("env", {}))
@@ -292,6 +389,9 @@ class TaskManager:
                 "start_branch": start_branch,
                 "command": argv,
             }
+            if resumed_from is not None:
+                meta["resumed_from"] = resumed_from
+                meta["grants"] = grants or []
             deadline_ts = meta["start_ts"] + float(self.config["task_timeout_min"]) * 60
             meta["deadline_ts"] = deadline_ts
             meta["deadline"] = dt.datetime.fromtimestamp(deadline_ts).astimezone().isoformat(timespec="seconds")
@@ -308,7 +408,31 @@ class TaskManager:
                               snapshot=lambda: self.status(task_id),
                               interval=float(tablero.get("pulse_s", 5)))
                 threading.Thread(target=pulse.run, name=f"tablero-pulse-{task_id}", daemon=True).start()
-        return {"task_id": task_id, "repo": str(repo_path), "read_only": read_only, "status": "running", "pid": proc.pid}
+        result = {"task_id": task_id, "repo": str(repo_path), "read_only": read_only, "status": "running", "pid": proc.pid}
+        if resumed_from is not None:
+            result["resumed_from"] = resumed_from
+            result["grants"] = grants or []
+        return result
+
+    def resume(self, task_id: str, prompt: str, grant_dirs: list[str]) -> dict:
+        """Start a finished task again in the same dsh session, with --add-dir grants.
+
+        The old task must not be running and must have a session_id. The new task
+        gets a new task_id in the same repo and its meta records resumed_from and
+        grants. Grants are per invocation: repeat them on every resume.
+        """
+        meta = self._refresh(task_id)
+        if meta["status"] in ("running", "stopping"):
+            raise TaskError(f"task {task_id} is still running; wait for it or call task_stop first")
+        session_id = meta.get("session_id") or parse_transcript(self.runs / task_id / "transcript.jsonl")["session_id"]
+        if not session_id:
+            raise TaskError(f"task {task_id} has no session_id; it cannot be resumed")
+        grants = self.validate_grants(grant_dirs)
+        extra_argv = ["--session-id", str(session_id)]
+        for grant in grants:
+            extra_argv += ["--add-dir", str(grant)]
+        return self._start(meta["repo"], prompt, extra_argv=extra_argv,
+                           resumed_from=task_id, grants=[str(grant) for grant in grants])
 
     def _watch(self, task_id: str, proc: subprocess.Popen) -> None:
         try:
@@ -398,6 +522,7 @@ class TaskManager:
             "tool_calls": len(info["calls"]),
             "last_tool": info["calls"][-1]["tool"] if info["calls"] else None,
             "session_id": info["session_id"],
+            "permission_denials": permission_denials(info),
         }
         if meta.get("note"):
             result["note"] = meta["note"]
@@ -436,6 +561,7 @@ class TaskManager:
             "elapsed_s": st["elapsed_s"],
             "tool_calls": st["tool_calls"],
             "final_text": final_text,
+            "permission_denials": permission_denials(info),
             "commits": commits,
             "uncommitted": uncommitted,
         }

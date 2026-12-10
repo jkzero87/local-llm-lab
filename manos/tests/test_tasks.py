@@ -11,7 +11,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tasks import TaskError, TaskManager  # noqa: E402
+from tasks import TaskError, TaskManager, parse_transcript, permission_denials  # noqa: E402
 
 FAKE_DSH = r'''
 import json, sys, time, pathlib
@@ -432,3 +432,97 @@ def test_writable_task_unsets_inherited_biblioteca_readonly(setup, tmp_path, mon
     task_id = manager.start(str(repo), "edit things")["task_id"]
     assert wait(manager, task_id)["status"] == "done"
     assert manager.final(task_id)["final_text"] == "unset"
+
+
+DENIAL_DSH = r'''
+import json, sys
+prompt = sys.stdin.read()
+def emit(**event): print(json.dumps(event), flush=True)
+emit(type="session", sessionId="session-deny", cwd=".")
+emit(type="tool_call", callId="d0", tool="bash", input={"command": "touch /home/jkzero/manos-grant-test/ok2.txt"})
+emit(type="tool_result", callId="d0", status="completed", result="[stderr]\ntouch: /home/jkzero/manos-grant-test/ok2.txt: Permission denied\n[exit code: 1]")
+emit(type="final", sessionId="session-deny", reason={"kind": "completed"}, text="blocked")
+'''
+
+
+def test_permission_denials_on_fake_transcript(tmp_path):
+    transcript = tmp_path / "transcript.jsonl"
+    events = [
+        {"type": "session", "sessionId": "session-denial"},
+        {"type": "tool_call", "callId": "c1", "tool": "bash",
+         "input": {"command": "echo ok > /home/jkzero/manos-grant-test/ok2.txt"}},
+        {"type": "tool_result", "callId": "c1", "status": "completed",
+         "result": "[stderr]\nbash: line 1: /home/jkzero/manos-grant-test/ok2.txt: Permission denied\n[sandbox: file access denied under workspace-write mode]\n[exit code: 1]",
+         "error": None},
+        {"type": "tool_call", "callId": "c2", "tool": "bash", "input": {"command": "echo ok"}},
+        {"type": "tool_result", "callId": "c2", "status": "completed", "result": "ok\n", "error": None},
+    ]
+    transcript.write_text("\n".join(json.dumps(event) for event in events) + "\n")
+    denials = permission_denials(parse_transcript(transcript))
+    assert len(denials) == 1
+    denial = denials[0]
+    assert denial["tool"] == "bash"
+    assert denial["path"] == "/home/jkzero/manos-grant-test/ok2.txt"
+    assert "Permission denied" in denial["error"]
+
+
+def test_status_and_final_include_permission_denials(setup, tmp_path):
+    manager, repo = setup
+    clean = manager.start(str(repo), "no denial here")["task_id"]
+    assert wait(manager, clean)["permission_denials"] == []
+    fake = tmp_path / "denial_dsh.py"
+    fake.write_text(DENIAL_DSH)
+    manager.config["dsh"]["command"] = [sys.executable, str(fake)]
+    task_id = manager.start(str(repo), "try it")["task_id"]
+    status = wait(manager, task_id)
+    assert status["status"] == "done"
+    assert len(status["permission_denials"]) == 1
+    denial = status["permission_denials"][0]
+    assert denial["tool"] == "bash"
+    assert denial["path"] == "/home/jkzero/manos-grant-test/ok2.txt"
+    assert "Permission denied" in denial["error"]
+    final = manager.final(task_id)
+    assert len(final["permission_denials"]) == 1
+
+
+def test_validate_grants_rules(setup, tmp_path, monkeypatch):
+    manager, _ = setup
+    fake_home = tmp_path / "fakehome"
+    work = fake_home / "work"
+    work.mkdir(parents=True)
+    (fake_home / ".ssh").mkdir()
+    (fake_home / ".config" / "Claude").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    for bad in ("~", "~/.ssh", "~/.config", str(fake_home / "missing"), "relative/dir", str(outside), "/"):
+        with pytest.raises(TaskError):
+            manager.validate_grants([bad])
+    assert manager.validate_grants([str(work)]) == [work.resolve()]
+    assert manager.validate_grants(["~/work"]) == [work.resolve()]
+
+
+def test_resume_argv_contains_session_id_and_add_dir_before_dash(setup, tmp_path, monkeypatch):
+    manager, repo = setup
+    old_id = manager.start(str(repo), "hello")["task_id"]
+    assert wait(manager, old_id)["status"] == "done"
+    fake = tmp_path / "fake_dsh.py"
+    manager.config["dsh"]["command"] = [sys.executable, str(fake), "-"]
+    fake_home = tmp_path / "fakehome"
+    grant = fake_home / "work"
+    grant.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(fake_home))
+    new = manager.resume(old_id, "continue with a grant", [str(grant)])
+    new_id = new["task_id"]
+    assert new_id != old_id
+    meta = json.loads((manager.runs / new_id / "meta.json").read_text())
+    cmd = meta["command"]
+    assert cmd[-1] == "-"
+    assert cmd[cmd.index("--session-id") + 1] == "session-fake"
+    add_dirs = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--add-dir"]
+    assert add_dirs == [str(grant.resolve())]
+    assert cmd.index("--add-dir") < cmd.index("-")
+    assert meta["resumed_from"] == old_id
+    assert meta["grants"] == [str(grant.resolve())]
+    assert new["resumed_from"] == old_id and new["grants"] == [str(grant.resolve())]
+    assert wait(manager, new_id)["status"] == "done"
