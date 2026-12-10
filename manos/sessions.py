@@ -7,6 +7,8 @@ cwd with each ``/`` turned into ``-`` and the result wrapped in ``--``). Every l
 event with ``type``, ``seq`` and ``time`` (epoch ms). Event types used here:
 
 * ``session`` (first line): id, createdAt, cwd, agentPreset.
+* ``turn/start`` / ``turn/end``: data.turn — turn boundaries; ``timing()`` measures active
+  time over them (see ``_active_ms``).
 * ``step/start`` / ``step/end``: data.turn, data.step.
 * ``assistant/message``: time = when the model finished that step; data.message.content
   blocks (``text`` and ``reasoning``).
@@ -153,6 +155,44 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def _active_ms(events: list[dict]) -> int | None:
+    """Active milliseconds of one session, measured over the turn boundaries.
+
+    A turn runs from its ``turn/start`` to its own ``turn/end``; a turn without a
+    ``turn/end`` (log cut off, or still running) runs to the last event before the next
+    ``turn/start`` or the end of the log. Active time is the sum of (end - turn/start) over
+    turns, so the idle gaps do not count: the session sitting open before the first prompt,
+    or waiting for a permission grant before a ``task_resume`` — events logged while it
+    waits (e.g. the session/end-seed written when the session is resumed) belong to no turn
+    and are not counted. Logs without any turn/start fall back to first step/start -> last
+    event. None when there is nothing to measure.
+    """
+    turns = [i for i, event in enumerate(events)
+             if event.get("type") == "turn/start" and isinstance(event.get("time"), (int, float))]
+    if turns:
+        total = 0
+        bounds = turns + [len(events)]
+        for start_i, end_i in zip(bounds, bounds[1:]):
+            start_ms = events[start_i]["time"]
+            last_ms = start_ms
+            for event in events[start_i + 1:end_i]:  # file order within this turn
+                time_ms = event.get("time")
+                if not isinstance(time_ms, (int, float)):
+                    continue
+                last_ms = time_ms
+                if event.get("type") == "turn/end":
+                    break  # its own turn/end closes the turn; later events are idle gaps
+            total += max(last_ms - start_ms, 0)
+        return total
+    first_step_ms = next((event["time"] for event in events
+                          if event.get("type") == "step/start"
+                          and isinstance(event.get("time"), (int, float))), None)
+    timed = [event["time"] for event in events if isinstance(event.get("time"), (int, float))]
+    if first_step_ms is None or not timed:
+        return None
+    return max(max(timed) - first_step_ms, 0)
+
+
 def _parse(events: list[dict]) -> dict:
     """Fold the event list into everything the public functions need."""
     header = next((e for e in events if e.get("type") == "session"), {})
@@ -287,12 +327,23 @@ def list_sessions(limit: int = 20, root: Path | None = None) -> list[dict]:
 def timing(path_or_id: str | Path, root: Path | None = None) -> dict:
     """Measure one session from its per-event timestamps.
 
-    Returns wall_s (createdAt -> last event), model_s (sum over steps of the time from
-    step/start to the step's assistant/message), tool_s (sum of tool/result - tool/call,
-    each callId counted once), the 3 slowest steps with their tool names and the 3 slowest
-    tool calls with their job label clipped to 100 chars.
+    Returns active_s — the time the agent actually worked: the sum, over turns (each turn
+    from its turn/start to its own turn/end; a turn without a turn/end — log cut off or
+    still running — runs to the last event before the next turn/start or end of file), of
+    (end - turn/start); the idle gaps (the session opened before the first prompt, or
+    waiting for a permission grant) and the events logged while it waits do not count. Logs
+    without turn/start fall back to first step/start -> last event. idle_inclusive_s is the
+    old wall time (createdAt -> last event), kept so nothing is lost; model_share is
+    model_s / active_s rounded to 2 decimals.
+    Also model_s (sum over steps of the time from step/start to the step's assistant/message),
+    tool_s (sum of tool/result - tool/call, each callId counted once), the 3 slowest steps
+    with their tool names and the 3 slowest tool calls with their job label clipped to 100
+    chars.
     """
     info = _parse(_events(path_or_id, root))
+    active_ms = _active_ms(info["_events"])
+    active_s = round(active_ms / 1000, 3) if active_ms is not None else None
+    model_share = round(info["model_s"] / active_s, 2) if active_s else None
     return {
         "id": info["id"],
         "cwd": info["cwd"],
@@ -300,7 +351,9 @@ def timing(path_or_id: str | Path, root: Path | None = None) -> dict:
         "title": info["title"],
         "createdAt": _iso(info["created_ms"]),
         "steps": info["steps"],
-        "wall_s": info["wall_s"],
+        "active_s": active_s,
+        "idle_inclusive_s": info["wall_s"],
+        "model_share": model_share,
         "model_s": info["model_s"],
         "tool_s": info["tool_s"],
         "top_steps": info["top_steps"],

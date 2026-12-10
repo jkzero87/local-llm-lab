@@ -29,6 +29,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from checker import CheckRejected, resolve_repo
+import sessions
 from tablero_emit import Pulse, prompt_steps
 
 EXIT_MARKER = re.compile(r"\[exit code: (-?\d+)\]")
@@ -350,6 +351,35 @@ def call_line(index: int, call: dict) -> str:
 
 
 
+def _fmt_secs(value) -> str:
+    """Seconds for the journal timing line: 29.3 -> '29.3', 30.0 -> '30', None -> '?'."""
+    if value is None:
+        return "?"
+    return f"{value:.3f}".rstrip("0").rstrip(".") or "0"
+
+
+def _timing_line(session_id) -> str:
+    """One '- timing: …' journal line from the task's own headless dsh session (the log
+    under ~/.local/share/deepseek-harness/sessions/, id in meta.json). Guarded like the
+    rest of the journal: a missing or unreadable log gives '- timing: unavailable' with the
+    reason on stderr; never raises, so the journal can never fail the task."""
+    if not session_id:
+        print("manos: journal timing: meta.json has no session_id", file=sys.stderr)
+        return "- timing: unavailable"
+    try:
+        info = sessions.timing(session_id)
+    except Exception as error:
+        print(f"manos: journal timing for session {session_id} failed: {error}", file=sys.stderr)
+        return "- timing: unavailable"
+    if info.get("active_s") is None:
+        print(f"manos: journal timing for session {session_id}: log has no timed events",
+              file=sys.stderr)
+        return "- timing: unavailable"
+    return ("- timing: active {} s · model {} s · tools {} s · steps {}".format(
+        _fmt_secs(info["active_s"]), _fmt_secs(info["model_s"]),
+        _fmt_secs(info["tool_s"]), info["steps"]))
+
+
 def _journal_entry(task_id: str, meta: dict, info: dict, prompt: str, benign: Sequence[str] = ()) -> str:
     """One markdown journal entry: plain text, written by manos itself, no model call."""
     status = meta.get("status") or "?"
@@ -389,6 +419,7 @@ def _journal_entry(task_id: str, meta: dict, info: dict, prompt: str, benign: Se
     lines = [
         f"### {task_id} — {status} — {elapsed:.0f} s",
         f"- repo: {repo_name} · effort: {effort} · resumed_from: {resumed} · grants: {grants_text}",
+        _timing_line(meta.get("session_id")),
         f"- asked: {asked}",
     ]
     if commands:

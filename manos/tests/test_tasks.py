@@ -813,3 +813,66 @@ def test_journal_error_never_fails_the_task(setup, tmp_path, capsys):
         time.sleep(0.05)
     else:
         raise AssertionError("the journal error was not logged to stderr")
+
+
+def _wait_for_journal_timing(journal: Path, timeout: float = 5) -> str:
+    """Read the journal once it carries a '- timing:' line (the finish path writes it)."""
+    deadline = time.time() + timeout
+    text = ""
+    while time.time() < deadline:
+        text = journal.read_text() if journal.exists() else ""
+        if "- timing:" in text:
+            return text
+        time.sleep(0.05)
+    raise AssertionError("the journal never got a timing line")
+
+
+def test_journal_timing_line_from_the_session_log(setup, tmp_path, monkeypatch):
+    """The entry carries a timing line built from the task's own dsh session log:
+    active 6.5 s (one turn), model 3 s, tools 2 s, 1 step."""
+    manager, repo = setup
+    import sessions as sessions_mod
+    sessions_dir = tmp_path / "dsh-sessions"
+    fake_session = sessions_dir / "--tmp-test--" / "session-fake"
+    fake_session.mkdir(parents=True)
+    t0 = 1700000000000
+    events = [
+        {"type": "session", "version": 4, "id": "session-fake", "createdAt": t0,
+         "cwd": "/tmp/test", "agentPreset": "standard-light"},
+        {"type": "turn/start", "seq": 1, "time": t0 + 50000, "data": {"turn": 1}},
+        {"type": "step/start", "seq": 2, "time": t0 + 50000, "data": {"turn": 1, "step": 1}},
+        {"type": "assistant/message", "seq": 3, "time": t0 + 53000,
+         "data": {"turn": 1, "step": 1,
+                  "message": {"role": "assistant",
+                              "content": [{"type": "text", "text": "All done."}]}}},
+        {"type": "tool/call", "seq": 4, "time": t0 + 53500,
+         "data": {"turn": 1, "step": 1, "callId": "c1", "name": "bash", "arguments": "{}"}},
+        {"type": "tool/result", "seq": 5, "time": t0 + 55500,
+         "data": {"turn": 1, "step": 1, "toolCallId": "c1"}},
+        {"type": "step/end", "seq": 6, "time": t0 + 56000, "data": {"turn": 1, "step": 1}},
+        {"type": "turn/end", "seq": 7, "time": t0 + 56500, "data": {"turn": 1}},
+    ]
+    (fake_session / "session.v4.jsonl").write_text(
+        "\n".join(json.dumps(event) for event in events) + "\n")
+    monkeypatch.setattr(sessions_mod, "SESSIONS_DIR", sessions_dir)
+    task_id = manager.start(str(repo), "edit things")["task_id"]
+    wait(manager, task_id)
+    text = _wait_for_journal_timing(tmp_path / "journal.md")
+    assert "- timing: active 6.5 s · model 3 s · tools 2 s · steps 1" in text
+
+
+def test_journal_timing_unavailable_when_the_session_log_is_missing(setup, tmp_path,
+                                                                   monkeypatch, capsys):
+    """A missing session log must not fail the task: the journal gets '- timing:
+    unavailable' and the reason goes to stderr."""
+    manager, repo = setup
+    import sessions as sessions_mod
+    empty = tmp_path / "empty-sessions"
+    empty.mkdir()
+    monkeypatch.setattr(sessions_mod, "SESSIONS_DIR", empty)
+    task_id = manager.start(str(repo), "edit things")["task_id"]
+    status = wait(manager, task_id)
+    assert status["status"] == "done"  # the timing failure did not fail the task
+    text = _wait_for_journal_timing(tmp_path / "journal.md")
+    assert "- timing: unavailable" in text
+    assert "journal timing" in capsys.readouterr().err  # the reason went to stderr
