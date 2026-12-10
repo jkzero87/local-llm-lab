@@ -1,0 +1,341 @@
+"""Read dsh session logs (session.v4.jsonl) so model time and tool time can be measured.
+
+dsh stores every session — the desktop app and headless manos runs alike — under
+``~/.local/share/deepseek-harness/sessions/<mangled-cwd>/session-<uuid>/`` as
+``session.v4.jsonl.zstd`` (zstd-compressed JSON lines; ``<mangled-cwd>`` is the session's
+cwd with each ``/`` turned into ``-`` and the result wrapped in ``--``). Every line is an
+event with ``type``, ``seq`` and ``time`` (epoch ms). Event types used here:
+
+* ``session`` (first line): id, createdAt, cwd, agentPreset.
+* ``step/start`` / ``step/end``: data.turn, data.step.
+* ``assistant/message``: time = when the model finished that step; data.message.content
+  blocks (``text`` and ``reasoning``).
+* ``tool/call``: data.callId, data.name, data.arguments (JSON string).
+* ``tool/result``: data.toolCallId matches the call's data.callId.
+* ``job/registered`` / ``job/settled``: data.kind, data.label, data.startedAt,
+  data.finishedAt, data.toolCall.callId.
+* ``user/message``: data.content blocks.
+* ``session/title``: data.title (the last one wins).
+
+READ-ONLY: this module never writes to the sessions folder.
+
+Decompression uses the ``zstandard`` module when installed, else shells out to ``zstd -dc``
+(stdlib subprocess). Uncompressed ``session.v4.jsonl`` files are read directly.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import shutil
+import subprocess
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+try:
+    from zoneinfo import ZoneInfo
+
+    TZ = ZoneInfo("America/Bogota")
+except Exception:  # no tz data: Colombia does not observe DST, UTC-5 year-round
+    TZ = timezone(timedelta(hours=-5))  # type: ignore[assignment]
+
+SESSIONS_DIR = Path.home() / ".local" / "share" / "deepseek-harness" / "sessions"
+
+LOG_NAMES = ("session.v4.jsonl.zst", "session.v4.jsonl")
+
+
+class SessionNotFound(FileNotFoundError):
+    """No session with that id (or path) under the sessions tree."""
+
+
+# --------------------------------------------------------------------------- paths
+
+
+def resolve_session_path(path_or_id: str | Path, root: Path | None = None) -> Path:
+    """Resolve a session file, session directory or session id to the log file.
+
+    Accepts a direct path to ``session.v4.jsonl[.zst]`` or to the session directory, or an
+    id like ``session-01809f3e-...`` (a bare uuid also works) searched across all cwd dirs.
+    """
+    root = Path(root) if root is not None else SESSIONS_DIR
+    candidate = Path(path_or_id).expanduser()
+    if candidate.is_file():
+        return candidate
+    if candidate.is_dir():
+        for name in LOG_NAMES:
+            log = candidate / name
+            if log.is_file():
+                return log
+        raise SessionNotFound(f"no session log in directory {candidate}")
+    if not candidate.exists():
+        sid = str(path_or_id)
+        if not sid.startswith("session-"):
+            sid = f"session-{sid}"
+        for log in sorted(root.glob(f"*/{sid}/session.v4.jsonl*")):
+            if log.is_file():
+                return log
+        raise SessionNotFound(f"no session {path_or_id!r} under {root}")
+    raise SessionNotFound(f"not a file or directory: {candidate}")
+
+
+def _iter_lines(path: Path):
+    """Yield the log file's lines, decompressing zstd when needed."""
+    if path.suffix in (".zst", ".zstd"):
+        yield from _iter_lines_zstd(path)
+        return
+    with path.open("r", encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            yield line
+
+
+def _iter_lines_zstd(path: Path):
+    try:
+        import zstandard  # type: ignore
+    except ImportError:
+        zstandard = None  # type: ignore
+    if zstandard is not None:
+        with path.open("rb") as raw:
+            text = io.TextIOWrapper(zstandard.ZstdDecompressionReader(raw),
+                                    encoding="utf-8", errors="replace")
+            try:
+                for line in text:
+                    yield line
+            finally:
+                text.close()
+        return
+    exe = shutil.which("zstd")
+    if not exe:
+        raise RuntimeError("session file is zstd-compressed but neither the zstandard "
+                           "module nor the zstd CLI is available")
+    proc = subprocess.Popen([exe, "-dc", str(path)], stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL)
+    try:
+        text = io.TextIOWrapper(proc.stdout, encoding="utf-8", errors="replace")
+        try:
+            for line in text:
+                yield line
+        finally:
+            text.close()
+    finally:
+        if proc.stdout is not None:
+            proc.stdout.close()
+        proc.wait()
+
+
+def _events(path_or_id: str | Path, root: Path | None = None) -> list[dict]:
+    """All parsed events of one session, in file order."""
+    path = resolve_session_path(path_or_id, root)
+    events: list[dict] = []
+    for line in _iter_lines(path):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict):
+            events.append(event)
+    return events
+
+
+# --------------------------------------------------------------------------- helpers
+
+
+def _iso(ms: int | None) -> str | None:
+    if ms is None:
+        return None
+    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).astimezone(TZ).isoformat(timespec="seconds")
+
+
+def _clip(text: str, limit: int) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _parse(events: list[dict]) -> dict:
+    """Fold the event list into everything the public functions need."""
+    header = next((e for e in events if e.get("type") == "session"), {})
+    created_ms = header.get("createdAt")
+    times = [e["time"] for e in events if isinstance(e.get("time"), (int, float))]
+    last_ms = max(times) if times else created_ms
+
+    step_start: dict[tuple, int] = {}
+    step_end: dict[tuple, int] = {}
+    step_last: dict[tuple, int] = {}
+    step_model_end: dict[tuple, int] = {}
+    step_tools: dict[tuple, list[str]] = {}
+    calls: dict[str, dict] = {}          # callId -> {time, name, step}
+    results: dict[str, int] = {}         # callId -> first result time
+    labels: dict[str, str] = {}          # callId -> job label
+
+    for event in events:
+        etype = event.get("type")
+        data = event.get("data") or {}
+        time_ms = event.get("time")
+        if etype in ("step/start", "step/end", "assistant/message", "tool/call", "tool/result"):
+            key = (data.get("turn"), data.get("step"))
+        if etype == "step/start" and isinstance(time_ms, (int, float)):
+            step_start[key] = time_ms
+            step_tools.setdefault(key, [])
+        elif etype == "step/end" and isinstance(time_ms, (int, float)):
+            step_end[key] = time_ms
+        elif etype == "assistant/message":
+            if isinstance(time_ms, (int, float)):
+                step_model_end[key] = max(step_model_end.get(key, 0), time_ms)
+        elif etype == "tool/call":
+            call_id = data.get("callId")
+            if call_id and call_id not in calls:
+                calls[call_id] = {"time": time_ms, "name": data.get("name", "?"),
+                                  "arguments": data.get("arguments", ""), "step": key}
+                step_tools.setdefault(key, []).append(data.get("name", "?"))
+        elif etype == "tool/result":
+            # The callId lives in data.toolCallId (older logs), data.message.toolCallId or
+            # data.message.source.callId (newer logs), depending on the dsh version.
+            message = data.get("message") or {}
+            call_id = (data.get("toolCallId") or message.get("toolCallId")
+                       or (message.get("source") or {}).get("callId"))
+            if call_id and call_id not in results and isinstance(time_ms, (int, float)):
+                results[call_id] = time_ms
+        elif etype in ("job/registered", "job/settled"):
+            call_id = (data.get("toolCall") or {}).get("callId")
+            if call_id and data.get("label") and call_id not in labels:
+                labels[call_id] = data["label"]
+        if isinstance(time_ms, (int, float)) and etype in ("step/start", "step/end",
+                                                           "assistant/message", "tool/call",
+                                                           "tool/result"):
+            step_last[key] = max(step_last.get(key, 0), time_ms)
+
+    title = None
+    for event in events:
+        if event.get("type") == "session/title":
+            candidate = (event.get("data") or {}).get("title")
+            if candidate:
+                title = candidate  # last one wins
+
+    model_ms = sum(step_model_end[k] - step_start[k]
+                   for k in step_start if k in step_model_end)
+    tool_ms = sum(results[cid] - call["time"]
+                  for cid, call in calls.items() if cid in results and call["time"] is not None)
+
+    step_rows = []
+    for key, start in step_start.items():
+        end = step_end.get(key, step_last.get(key, start))
+        step_rows.append({"turn": key[0], "step": key[1],
+                          "duration_s": round((end - start) / 1000, 3),
+                          "tools": list(step_tools.get(key, []))})
+    step_rows.sort(key=lambda row: (-row["duration_s"], row["turn"] or 0, row["step"] or 0))
+
+    call_rows = []
+    for call_id, call in calls.items():
+        if call_id not in results or call["time"] is None:
+            continue
+        label = labels.get(call_id)
+        if not label:
+            label = f"{call['name']} {_clip(str(call['arguments']), 90)}"
+        call_rows.append({"name": call["name"], "label": _clip(label, 100),
+                          "duration_s": round((results[call_id] - call["time"]) / 1000, 3)})
+    call_rows.sort(key=lambda row: -row["duration_s"])
+
+    wall_s = round((last_ms - created_ms) / 1000, 3) if created_ms and last_ms else None
+    return {
+        "id": header.get("id"),
+        "created_ms": created_ms,
+        "cwd": header.get("cwd"),
+        "preset": header.get("agentPreset"),
+        "title": title,
+        "steps": len(step_start),
+        "wall_s": wall_s,
+        "model_s": round(model_ms / 1000, 3),
+        "tool_s": round(tool_ms / 1000, 3),
+        "top_steps": step_rows[:3],
+        "top_tool_calls": call_rows[:3],
+        "_events": events,
+        "_calls": calls,
+        "_labels": labels,
+    }
+
+
+# --------------------------------------------------------------------------- public
+
+
+def list_sessions(limit: int = 20, root: Path | None = None) -> list[dict]:
+    """Newest-first list of sessions: id, createdAt (ISO, America/Bogota), title (last
+    session/title), cwd, preset, number of steps and wall seconds.
+
+    "Newest" is by the log file's mtime (last write); only the newest ``limit`` files are
+    parsed, the rest are not decompressed.
+    """
+    root = Path(root) if root is not None else SESSIONS_DIR
+    logs = [log for log in root.glob("*/*/session.v4.jsonl*") if log.is_file()]
+    logs.sort(key=lambda log: log.stat().st_mtime, reverse=True)
+    sessions = []
+    for log in logs[:max(0, limit)]:
+        info = _parse(_events(log))
+        sessions.append({
+            "id": log.parent.name,
+            "createdAt": _iso(info["created_ms"]),
+            "title": info["title"],
+            "cwd": info["cwd"],
+            "preset": info["preset"],
+            "steps": info["steps"],
+            "wall_s": info["wall_s"],
+        })
+    return sessions
+
+
+def timing(path_or_id: str | Path, root: Path | None = None) -> dict:
+    """Measure one session from its per-event timestamps.
+
+    Returns wall_s (createdAt -> last event), model_s (sum over steps of the time from
+    step/start to the step's assistant/message), tool_s (sum of tool/result - tool/call,
+    each callId counted once), the 3 slowest steps with their tool names and the 3 slowest
+    tool calls with their job label clipped to 100 chars.
+    """
+    info = _parse(_events(path_or_id, root))
+    return {
+        "id": info["id"],
+        "cwd": info["cwd"],
+        "preset": info["preset"],
+        "title": info["title"],
+        "createdAt": _iso(info["created_ms"]),
+        "steps": info["steps"],
+        "wall_s": info["wall_s"],
+        "model_s": info["model_s"],
+        "tool_s": info["tool_s"],
+        "top_steps": info["top_steps"],
+        "top_tool_calls": info["top_tool_calls"],
+    }
+
+
+def read_session(session_id: str | Path, max_chars: int = 6000, root: Path | None = None) -> str:
+    """One session as plain text, in order: user prompts, assistant text (reasoning
+    blocks excluded) and tool calls as one-liners. When longer than max_chars the text is
+    clipped from the END (the tail — the report — is kept)."""
+    info = _parse(_events(session_id, root))
+    events = info["_events"]
+    labels = info["_labels"]
+    calls = info["_calls"]
+    lines: list[str] = []
+    for event in events:
+        etype = event.get("type")
+        data = event.get("data") or {}
+        if etype == "user/message":
+            for block in data.get("content", []):
+                if block.get("type") == "text" and (block.get("text") or "").strip():
+                    lines.append("USER: " + block["text"].strip())
+        elif etype == "assistant/message":
+            for block in (data.get("message") or {}).get("content", []):
+                if block.get("type") == "text" and (block.get("text") or "").strip():
+                    lines.append("ASSISTANT: " + block["text"].strip())
+        elif etype == "tool/call":
+            call_id = data.get("callId")
+            label = labels.get(call_id)
+            if not label:
+                label = _clip(str((calls.get(call_id) or {}).get("arguments", "")), 160)
+            lines.append(f"TOOL {data.get('name', '?')}: {_clip(label, 160)}")
+    text = "\n".join(lines)
+    if len(text) > max_chars:
+        dropped = len(text) - max_chars
+        text = f"[... {dropped} chars clipped from the start ...]\n" + text[-max_chars:]
+    return text

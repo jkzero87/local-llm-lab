@@ -1,0 +1,4 @@
+{"type":"session","version":4,"id":"session-older-0002","createdAt":1699999999000,"cwd":"/tmp/fixture-repo","agentPreset":"standard-light"}
+{"type":"step/start","seq":0,"time":1699999999500,"data":{"turn":1,"step":1}}
+{"type":"assistant/message","seq":1,"time":1699999999700,"data":{"turn":1,"step":1,"message":{"role":"assistant","content":[{"type":"text","text":"Old session text"}]}}}
+{"type":"step/end","seq":2,"time":1699999999800,"data":{"turn":1,"step":1}}
