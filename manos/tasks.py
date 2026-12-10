@@ -21,6 +21,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -54,6 +55,11 @@ DEFAULT_GRANT_DENY = [
     "~", "~/.ssh", "~/.gnupg", "~/.config/Claude", "~/.config/claude-desktop",
     "~/.dsh", "~/.local/share/keyrings", "/",
 ]
+
+# Automatic task journal: one markdown entry per finished task, appended by manos
+# itself (no model call) in _finish. Override with the "journal" config key.
+JOURNAL_DEFAULT = Path.home() / "local-llm-lab" / "notes" / "manos-log.md"
+JOURNAL_HEADER = "# manos task log — one entry per finished task, written by manos, no model.\n\n"
 
 
 class TaskError(ValueError):
@@ -343,6 +349,58 @@ def call_line(index: int, call: dict) -> str:
     return f"{index}. {call['tool']} {_clip(args_text, 200)} -> {outcome} | {_clip(result_text or '', 300)}"
 
 
+
+def _journal_entry(task_id: str, meta: dict, info: dict, prompt: str, benign: Sequence[str] = ()) -> str:
+    """One markdown journal entry: plain text, written by manos itself, no model call."""
+    status = meta.get("status") or "?"
+    end_ts = meta.get("end_ts") or time.time()
+    elapsed = max(end_ts - (meta.get("start_ts") or end_ts), 0.0)
+    repo_name = Path(meta.get("repo") or "?").name
+    effort = meta.get("effort") or "default"
+    resumed = meta.get("resumed_from") or "—"
+    grants = meta.get("grants") or []
+    grants_text = ", ".join(str(g) for g in grants) if grants else "—"
+
+    asked = "—"
+    for line in prompt.splitlines():
+        line = line.strip()
+        if line and not line.startswith("Today is"):
+            asked = line if len(line) <= 160 else line[:160] + "…"
+            break
+
+    commands: list[str] = []
+    for call in info.get("calls", []):
+        if call.get("tool") == "bash":
+            command = " ".join(_bash_command(call).split())
+            if command:
+                commands.append(command if len(command) <= 120 else command[:120] + "…")
+        if len(commands) == 8:
+            break
+    final_text = info.get("final_text") or info.get("last_text") or ""
+    result = " ".join(final_text.split())
+    if len(result) > 300:
+        result = result[:300] + "…"
+    result = result or "(no final text)"
+
+    denials = permission_denials(info, repo_dir=meta.get("repo"), benign=benign)
+    paths = sorted({d["path"] for d in denials if d.get("path")})
+    denials_text = str(len(denials)) + (f" ({', '.join(paths)})" if paths else "")
+
+    lines = [
+        f"### {task_id} — {status} — {elapsed:.0f} s",
+        f"- repo: {repo_name} · effort: {effort} · resumed_from: {resumed} · grants: {grants_text}",
+        f"- asked: {asked}",
+    ]
+    if commands:
+        lines.append("- commands:")
+        lines.extend(f"  - {command}" for command in commands)
+    else:
+        lines.append("- commands: —")
+    lines.append(f"- result: {result}")
+    lines.append(f"- permission_denials: {denials_text}")
+    return "\n".join(lines) + "\n\n"
+
+
 class TaskManager:
     def __init__(self, config: dict, manos_dir: Path):
         self.config = config
@@ -351,6 +409,7 @@ class TaskManager:
         self.runs.mkdir(exist_ok=True)
         self.procs: dict[str, subprocess.Popen] = {}
         self.lock = threading.RLock()
+        self._journaled: set[str] = set()  # task ids already written to the journal, once per task
         # Enforce deadlines and settle tasks a previous server instance left running.
         self.running_task()
 
@@ -639,6 +698,29 @@ class TaskManager:
         meta = self._read_meta(task_id)
         meta["report_chars"] = len(report)
         self._write_meta(task_id, meta)
+        self._journal(task_id, meta, info)
+
+    def _journal(self, task_id: str, meta: dict, info: dict) -> None:
+        """Append one journal entry for a finished task. Once per task; never raises:
+        a journal error is logged to stderr and the task proceeds."""
+        try:
+            if task_id in self._journaled:
+                return
+            entry = _journal_entry(task_id, meta, info,
+                                   prompt=(self.runs / task_id / "prompt.txt").read_text(errors="replace"),
+                                   benign=self._benign())
+            path = Path(self.config.get("journal", str(JOURNAL_DEFAULT))).expanduser()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            first = not path.exists() or path.stat().st_size == 0
+            with path.open("a", encoding="utf-8") as handle:  # single append
+                if first:
+                    handle.write(JOURNAL_HEADER)
+                handle.write(entry)
+            self._journaled.add(task_id)
+        except Exception as error:
+            print(f"manos: journal entry for {task_id} failed: {error}", file=sys.stderr)
+
+
 
     @staticmethod
     def _kill_group(pid: int) -> None:
