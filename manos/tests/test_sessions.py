@@ -75,7 +75,9 @@ def test_timing_model_tool_and_active(root: Path):
 def _place_two_turns(root: Path) -> None:
     """A session with two turns separated by a long idle gap: it sits open 50 s before the
     first prompt, turn 1 works 6.5 s, then 300 s of nothing (a headless task waiting for a
-    permission grant), turn 2 works 4 s. Times in epoch ms, T0 = createdAt."""
+    permission grant), turn 2 works 4 s. Events logged while it waits — an approval/policy
+    right after turn/end 1 and a session/end-seed right before turn/start 2, like in a real
+    resumed headless session — sit inside the gap. Times in epoch ms, T0 = createdAt."""
     events = [
         {"type": "session", "version": 4, "id": "session-two-turns-0001", "createdAt": T0,
          "cwd": "/tmp/fixture-repo", "agentPreset": "standard-light"},
@@ -95,15 +97,19 @@ def _place_two_turns(root: Path) -> None:
         {"type": "step/end", "seq": 6, "time": T0 + 56000, "data": {"turn": 1, "step": 1}},
         {"type": "turn/end", "seq": 7, "time": T0 + 56500,
          "data": {"turn": 1, "reason": {"kind": "completed"}}},
-        # ... 300 s of nothing: the task waited for a permission grant ...
-        {"type": "turn/start", "seq": 8, "time": T0 + 356500, "data": {"turn": 2}},
-        {"type": "step/start", "seq": 9, "time": T0 + 356500, "data": {"turn": 2, "step": 1}},
-        {"type": "assistant/message", "seq": 10, "time": T0 + 359500,
+        # ... 300 s of nothing: the task waited for a permission grant. These events belong
+        # to no turn and must not be counted ...
+        {"type": "approval/policy", "seq": 8, "time": T0 + 60000, "data": {"policy": "ask"}},
+        {"type": "session/end-seed", "seq": 9, "time": T0 + 356485,
+         "data": {"kind": "completed", "messageSeqs": [3, 5, 7]}},
+        {"type": "turn/start", "seq": 10, "time": T0 + 356500, "data": {"turn": 2}},
+        {"type": "step/start", "seq": 11, "time": T0 + 356500, "data": {"turn": 2, "step": 1}},
+        {"type": "assistant/message", "seq": 12, "time": T0 + 359500,
          "data": {"turn": 2, "step": 1,
                   "message": {"role": "assistant",
                               "content": [{"type": "text", "text": "Turn two answer."}]}}},
-        {"type": "step/end", "seq": 11, "time": T0 + 360000, "data": {"turn": 2, "step": 1}},
-        {"type": "turn/end", "seq": 12, "time": T0 + 360500,
+        {"type": "step/end", "seq": 13, "time": T0 + 360000, "data": {"turn": 2, "step": 1}},
+        {"type": "turn/end", "seq": 14, "time": T0 + 360500,
          "data": {"turn": 2, "reason": {"kind": "completed"}}},
     ]
     session_dir = root / "--tmp-fixture-repo--" / "session-two-turns-0001"
@@ -114,10 +120,14 @@ def _place_two_turns(root: Path) -> None:
 
 def test_timing_active_s_excludes_the_idle_gap(root: Path):
     """Two turns separated by a 300 s gap: active_s counts only the turns (the gap and the
-    time before the first prompt are out), idle_inclusive_s counts from createdAt."""
+    time before the first prompt are out), idle_inclusive_s counts from createdAt. The gap
+    events are not counted either: each turn stops at its own turn/end, so the
+    approval/policy after turn 1 and the session/end-seed right before turn/start 2 — the
+    ones that made the old last-event-per-segment rule count a real session's 527 s grant
+    wait — stay out of active_s."""
     _place_two_turns(root)
     info = sessions.timing("session-two-turns-0001", root=root)
-    assert info["active_s"] == 10.5  # turn 1: 6.5 s + turn 2: 4 s; the 300 s gap is out
+    assert info["active_s"] == 10.5  # turn 1: 6.5 s + turn 2: 4 s; gap events are out
     assert info["idle_inclusive_s"] == 360.5  # createdAt -> last event: the gap is in
     assert info["idle_inclusive_s"] - info["active_s"] == 350.0  # 50 s before + 300 s gap
     assert info["steps"] == 2

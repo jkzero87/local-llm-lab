@@ -158,11 +158,14 @@ def _clip(text: str, limit: int) -> str:
 def _active_ms(events: list[dict]) -> int | None:
     """Active milliseconds of one session, measured over the turn boundaries.
 
-    A turn runs from its ``turn/start`` to the last event before the next ``turn/start`` (or
-    the end of the log); active time is the sum of (last event - turn/start) over turns. The
-    idle gaps do not count: the session sitting open before the first prompt, or waiting for
-    a permission grant before a ``task_resume``. Logs without any turn/start fall back to
-    first step/start -> last event. None when there is nothing to measure.
+    A turn runs from its ``turn/start`` to its own ``turn/end``; a turn without a
+    ``turn/end`` (log cut off, or still running) runs to the last event before the next
+    ``turn/start`` or the end of the log. Active time is the sum of (end - turn/start) over
+    turns, so the idle gaps do not count: the session sitting open before the first prompt,
+    or waiting for a permission grant before a ``task_resume`` — events logged while it
+    waits (e.g. the session/end-seed written when the session is resumed) belong to no turn
+    and are not counted. Logs without any turn/start fall back to first step/start -> last
+    event. None when there is nothing to measure.
     """
     turns = [i for i, event in enumerate(events)
              if event.get("type") == "turn/start" and isinstance(event.get("time"), (int, float))]
@@ -172,10 +175,13 @@ def _active_ms(events: list[dict]) -> int | None:
         for start_i, end_i in zip(bounds, bounds[1:]):
             start_ms = events[start_i]["time"]
             last_ms = start_ms
-            for event in events[start_i:end_i]:  # file order: the last timed event of the turn
+            for event in events[start_i + 1:end_i]:  # file order within this turn
                 time_ms = event.get("time")
-                if isinstance(time_ms, (int, float)):
-                    last_ms = time_ms
+                if not isinstance(time_ms, (int, float)):
+                    continue
+                last_ms = time_ms
+                if event.get("type") == "turn/end":
+                    break  # its own turn/end closes the turn; later events are idle gaps
             total += max(last_ms - start_ms, 0)
         return total
     first_step_ms = next((event["time"] for event in events
@@ -322,11 +328,13 @@ def timing(path_or_id: str | Path, root: Path | None = None) -> dict:
     """Measure one session from its per-event timestamps.
 
     Returns active_s — the time the agent actually worked: the sum, over turns (each turn
-    from its turn/start to the last event before the next turn/start or end of file), of
-    (last event - turn/start); the idle gaps (the session opened before the first prompt, or
-    waiting for a permission grant) do not count. Logs without turn/start fall back to first
-    step/start -> last event. idle_inclusive_s is the old wall time (createdAt -> last
-    event), kept so nothing is lost; model_share is model_s / active_s rounded to 2 decimals.
+    from its turn/start to its own turn/end; a turn without a turn/end — log cut off or
+    still running — runs to the last event before the next turn/start or end of file), of
+    (end - turn/start); the idle gaps (the session opened before the first prompt, or
+    waiting for a permission grant) and the events logged while it waits do not count. Logs
+    without turn/start fall back to first step/start -> last event. idle_inclusive_s is the
+    old wall time (createdAt -> last event), kept so nothing is lost; model_share is
+    model_s / active_s rounded to 2 decimals.
     Also model_s (sum over steps of the time from step/start to the step's assistant/message),
     tool_s (sum of tool/result - tool/call, each callId counted once), the 3 slowest steps
     with their tool names and the 3 slowest tool calls with their job label clipped to 100

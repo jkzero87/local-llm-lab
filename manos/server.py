@@ -360,11 +360,15 @@ def dsh_sessions(limit: int = 10) -> dict:
 
 @mcp.tool()
 def dsh_session_timing(session_id: str) -> dict:
-    """Measure one dsh session from its per-event timestamps: wall_s (createdAt -> last event),
-    model_s (sum over steps of step/start -> assistant/message), tool_s (sum of tool/result -
-    tool/call, each callId counted once), the 3 slowest steps with their tool names and the 3
-    slowest tool calls with their job label clipped to 100 chars. session_id comes from
-    dsh_sessions (a bare uuid also works); a direct log path is accepted too."""
+    """Measure one dsh session from its per-event timestamps: active_s (the sum, over turns,
+    of turn/start -> the turn's own turn/end: the time actually worked, idle gaps — before
+    the first prompt or waiting for a permission grant — excluded), idle_inclusive_s (the
+    old wall time, createdAt -> last event, kept so nothing is lost), model_share
+    (model_s / active_s, 2 decimals), model_s (sum over steps of step/start ->
+    assistant/message), tool_s (sum of tool/result - tool/call, each callId counted once),
+    the 3 slowest steps with their tool names and the 3 slowest tool calls with their job
+    label clipped to 100 chars. session_id comes from dsh_sessions (a bare uuid also works);
+    a direct log path is accepted too."""
     try:
         return _warn(timing(session_id))
     except SessionNotFound as error:
