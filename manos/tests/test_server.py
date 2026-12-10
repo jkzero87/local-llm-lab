@@ -1,10 +1,13 @@
 """config.toml is re-read on every tool call: repo-list edits apply without a server restart."""
 
+import asyncio
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from mcp.server.elicitation import AcceptedElicitation, DeclinedElicitation
+from mcp.shared.exceptions import MCPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -51,6 +54,40 @@ def test_check_sees_repo_list_edits_without_restart(config_file):
     assert server.TASKS.config["read_only_repos"] == [str(repo)]
     write(path)
     assert call(server.check, repo=str(repo), command="cat a.txt").startswith("REJECTED")
+
+
+class FakeContext:
+    """Stands in for the request Context: elicit() returns or raises what the test set."""
+
+    def __init__(self, result=None, error=None):
+        self.result = result
+        self.error = error
+
+    async def elicit(self, message, schema):
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+def test_elicit_test_accept():
+    ctx = FakeContext(result=AcceptedElicitation(data=server.ApproveForm(approve=True)))
+    out = asyncio.run(server.elicit_test(ctx, "do you see this?"))
+    assert out["supported"] is True and out["action"] == "accept"
+    assert out["approve"] is True and out["error"] is None
+
+
+def test_elicit_test_decline():
+    ctx = FakeContext(result=DeclinedElicitation())
+    out = asyncio.run(server.elicit_test(ctx, "do you see this?"))
+    assert out["supported"] is True and out["action"] == "decline"
+    assert out["approve"] is None and out["error"] is None
+
+
+def test_elicit_test_unsupported_client_is_reported_not_raised():
+    ctx = FakeContext(error=MCPError(-32601, "Method not found: elicitation/create"))
+    out = asyncio.run(server.elicit_test(ctx, "do you see this?"))
+    assert out["supported"] is False and out["action"] is None and out["approve"] is None
+    assert "elicitation/create" in out["error"]
 
 
 def test_broken_config_keeps_last_good_and_warns(config_file):

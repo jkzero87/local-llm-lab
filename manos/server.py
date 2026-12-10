@@ -1,13 +1,14 @@
 """manos: MCP server (stdio) that lets Claude hand tasks to the local dsh agent.
 
 Tools: stack_status, task_start, task_resume, task_status, task_report, task_stop, check,
-dsh_sessions, dsh_session_timing, dsh_session_read.
+dsh_sessions, dsh_session_timing, dsh_session_read, elicit_test.
 Configuration lives in config.toml next to this file and is re-read on every tool call;
 run state in runs/.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -22,6 +23,8 @@ MANOS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(MANOS_DIR))
 
 from mcp.server.mcpserver import MCPServer  # noqa: E402
+from mcp.server.mcpserver.context import Context  # noqa: E402
+from pydantic import BaseModel, Field  # noqa: E402
 
 from checker import CheckRejected, resolve_repo, run_check, validate  # noqa: E402
 from sessions import SessionNotFound, list_sessions, read_session, timing  # noqa: E402
@@ -388,6 +391,35 @@ def dsh_session_read(session_id: str, max_chars: int = 6000) -> str:
         return _warn(f"error: {error}")
     except (OSError, RuntimeError) as error:
         return _warn(f"error: {error}")
+
+
+ELICIT_TIMEOUT_S = 120.0  # how long elicit_test waits for the client's answer
+
+
+class ApproveForm(BaseModel):
+    """The one-boolean-field form the elicit_test tool shows the user."""
+
+    approve: bool = Field(title="Approve", description="Approve?")
+
+
+@mcp.tool()
+async def elicit_test(ctx: Context, question: str = "Test: do you see this form?") -> dict:
+    """Test whether this client supports MCP elicitation: sends an elicitation form with one
+    boolean field ("approve", title "Approve") and the given question, then reports what the
+    client did. Never raises: {"supported": bool, "action": "accept"|"decline"|"cancel"|None,
+    "approve": bool|None, "error": str|None}. supported=False with the error text when the
+    client does not support elicitation (or the call raises); action None on error/timeout."""
+    try:
+        result = await asyncio.wait_for(ctx.elicit(question, ApproveForm), timeout=ELICIT_TIMEOUT_S)
+    except TimeoutError:
+        return _warn({"supported": False, "action": None, "approve": None,
+                      "error": f"no response within {ELICIT_TIMEOUT_S:.0f} s"})
+    except Exception as error:  # a client without elicitation support answers with an error
+        return _warn({"supported": False, "action": None, "approve": None, "error": str(error)})
+    if result.action == "accept":
+        return _warn({"supported": True, "action": "accept",
+                      "approve": result.data.approve, "error": None})
+    return _warn({"supported": True, "action": result.action, "approve": None, "error": None})
 
 
 if __name__ == "__main__":
