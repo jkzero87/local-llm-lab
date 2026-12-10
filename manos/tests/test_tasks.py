@@ -787,6 +787,22 @@ def test_journal_appends_one_entry_for_a_finished_task(setup, tmp_path):
     assert "- permission_denials: 0" in text
 
 
+def test_journal_asked_prefers_task_line(setup, tmp_path):
+    manager, repo = setup
+    task_id = manager.start(str(repo), "Today is 2026-12-10.\nBudget: 8 min\nTask: fix the login bug\n")["task_id"]
+    wait(manager, task_id)
+    text = (tmp_path / "journal.md").read_text()
+    assert "- asked: fix the login bug" in text  # the "Task:" line, prefix stripped
+
+
+def test_journal_asked_fallback_skips_today_and_budget(setup, tmp_path):
+    manager, repo = setup
+    task_id = manager.start(str(repo), "Today is 2026-12-10.\nBudget: 8 min\n\nfirst real line")["task_id"]
+    wait(manager, task_id)
+    text = (tmp_path / "journal.md").read_text()
+    assert "- asked: first real line" in text  # no "Task:" line: "Budget:" is skipped too
+
+
 def test_journal_finish_path_twice_writes_one_entry(setup, tmp_path):
     manager, repo = setup
     task_id = manager.start(str(repo), "edit things")["task_id"]

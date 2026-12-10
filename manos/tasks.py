@@ -392,11 +392,20 @@ def _journal_entry(task_id: str, meta: dict, info: dict, prompt: str, benign: Se
     grants_text = ", ".join(str(g) for g in grants) if grants else "—"
 
     asked = "—"
-    for line in prompt.splitlines():
+    candidate: str | None = None
+    for line in prompt.splitlines():  # a "Task:" line wins, prefix stripped
         line = line.strip()
-        if line and not line.startswith("Today is"):
-            asked = line if len(line) <= 160 else line[:160] + "…"
+        if line.startswith("Task:"):
+            candidate = line[len("Task:"):].strip()
             break
+    if candidate is None:  # otherwise the first real line, skipping the date/budget headers
+        for line in prompt.splitlines():
+            line = line.strip()
+            if line and not line.startswith("Today is") and not line.startswith("Budget:"):
+                candidate = line
+                break
+    if candidate is not None:
+        asked = candidate if len(candidate) <= 160 else candidate[:160] + "…"
 
     commands: list[str] = []
     for call in info.get("calls", []):
