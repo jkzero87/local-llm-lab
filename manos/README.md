@@ -2,7 +2,7 @@
 
 MCP server (stdio) that lets Claude in the Claude desktop app hand one task at a time to the local agent (dsh headless + Qwen4 35B-A3B NVFP4 on Basalt :8094) and verify the result.
 
-Tools: `stack_status`, `task_start(repo, prompt)`, `task_status(task_id)`, `task_report(task_id)`, `task_stop(task_id)`, `check(repo, command)`.
+Tools: `stack_status`, `task_start(repo, prompt)`, `task_resume(task_id, prompt, grant_dirs)`, `task_status(task_id)`, `task_report(task_id)`, `task_stop(task_id)`, `check(repo, command)`.
 
 ## How dsh runs
 
@@ -19,6 +19,18 @@ Tools: `stack_status`, `task_start(repo, prompt)`, `task_status(task_id)`, `task
 - `config.toml` is re-read on every tool call, so edits (for example to `allowed_repos`) apply without restarting the Claude app. If the file stops parsing, the tools keep the last good config and add a `config_warning`.
 - `read_only_repos` (now `~/deepseek-harness`, Juan's working checkout): `task_start` replaces the `--permission-mode` value with `[dsh] read_only_permission_mode` (`read-only`, the base bundle's preset with `sandbox: read-only`, `packages/bundle/base/cordis.patch.yml:269-270` in the pinned runtime). `check` accepts these repos too.
 - manos writes nothing into a read-only repo: no snapshot objects and no index refresh (`GIT_OPTIONAL_LOCKS=0` on every git call). The report shows what the task actually did: the commits it made, the files those commits changed and the uncommitted changes at the end.
+
+## Permission relay
+
+Headless tasks run with `--approval-policy never`: there is no live approval channel, so a task that needs to write outside the repo just fails. `permission_denials` (in the `task_status`, `task_wait` and `task_final` payloads) scans the transcript for sandbox denials (`Permission denied`, `EACCES`, `EPERM`, `Operation not permitted`, `Read-only file system`, `[sandbox: file access denied`) and lists the denied paths, so Claude can see the wall.
+- Denied paths include RELATIVE ones (e.g. `'.git/FETCH_HEAD'` from a `git -C` fetch): they are resolved against the directory the command ran in — the `git -C <dir>` dir, a leading `cd <dir> &&`/`;`, or the task's repo — with `~` expanded; a denial whose path cannot be extracted at all is still reported with `path: null`, never dropped.
+- Every entry carries a `suggested_grant`: the `git -C`/`cd` dir for paths resolved from one, otherwise the nearest existing parent directory of the denied path — that is the directory to pass to `task_resume` as a grant.
+
+To get past it, Juan approves extra writable directories in the Claude chat, and Claude calls `task_resume(task_id, prompt, grant_dirs)`: the finished task is restarted under a new `task_id` in the same repo with `--session-id <old session>` (same dsh session, old transcript kept) and one `--add-dir <dir>` per grant, inserted before the final `-` of the dsh argv. The new task's meta records `resumed_from` and `grants`.
+
+- Grants are per invocation: dsh applies `--add-dir` to one invocation only, so every resume must repeat the grants it needs.
+- `validate_grants` refuses a grant that is not absolute or `~`, does not resolve to an existing directory, is not inside `$HOME`, is `$HOME` itself, or covers or sits inside a `[grants].deny` entry: `~`, `~/.ssh`, `~/.gnupg`, `~/.config/Claude`, `~/.config/claude-desktop`, `~/.dsh`, `~/.local/share/keyrings`, `/`.
+- Flow: the task hits the wall -> `task_status` shows the denied paths -> Juan approves the directory in the chat -> Claude calls `task_resume` with that directory as a grant -> the resumed task writes there.
 
 ## Runs and limits
 
