@@ -67,3 +67,4 @@ Layers: BASE = `~/.dsh/AGENTS.md` (every model). INKLING = desktop suffix of pre
 | B2-fix | BASE | Rule 2 changed 2026-12-01: "never push" -> "never push unless the task explicitly asks for it". | conflict found while publishing es-audit (2026-12-01, Inkling) | active |
 2026-12-07: rule 3 rewritten — dsh desktop injects time-context each turn; old text contradicted it.
 2026-12-10: base AGENTS.md — added "Answers" block (5 lines). Reason: 13 of 15 recent answers had lines over 400 chars, bold pseudo-headings and repeated inline URLs (scratch/format-diag/table.txt).
+2026-12-10: base AGENTS.md — rule 16 and "Answers" block replaced to require a document structure (purpose, introduction, body by importance, closing, visual spacing) and no text between tool calls except STEP markers. Reason: agent answers read as a collage of fragments (Juans review of the biblioteca diagnosis).
