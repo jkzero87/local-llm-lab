@@ -351,6 +351,19 @@ def png_size(path):
         from PIL import Image
         with Image.open(path) as im:
             return im.size
+    except ImportError:
+        pass  # PIL missing: fall back to reading the PNG header with struct
+    except Exception:  # noqa: BLE001
+        return None
+    # PNG IHDR: signature 8 bytes, then length+type, then width/height (big-endian).
+    try:
+        import struct
+        with open(path, "rb") as f:
+            header = f.read(24)
+        if header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
+            return None
+        w, h = struct.unpack(">II", header[16:24])
+        return (w, h)
     except Exception:  # noqa: BLE001
         return None
 

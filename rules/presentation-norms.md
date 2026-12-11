@@ -28,55 +28,73 @@ introduction, development, closing; clarity, concision, simplicity.
 
 ## Report template
 
-Template:
-REPORT — <what was done, ≤8 words>
-Task: <task in ≤10 words> · Date: <YYYY-MM-DD> · Status: <done / partial / stopped, and what is pending>
+Template (markdown):
 
-1. OBJECTIVE
+# REPORT — <what was done, ≤8 words>
+
+| Task | Date | Status |
+|---|---|---|
+| <task in ≤10 words> | <YYYY-MM-DD> | <done / partial / stopped; what is pending> |
+
+## 1. OBJECTIVE
+
 <1-2 sentences: what was asked and why.>
 
-2. SCOPE
-- Included: <what was covered>
-- Not included: <what was left out>
+## 2. SCOPE
 
-3. RESULTS
-- <finding 1: key word first, what it means, ≤20 words>
-- <finding 2 ...> (3-5 findings, most important first; sub-bullets for detail)
+- **Included:** <what was covered>
+- **Not included:** <what was left out>
 
-4. CONCLUSIONS
+## 3. RESULTS
+
+- **<key word>:** <finding 1, what it means, ≤20 words>
+- **<key word>:** <finding 2> (3-5 findings, most important first)
+
+## 4. CONCLUSIONS
+
 - <2-3 bullets: what the results mean for Juan>
 
-5. NEXT STEPS
+## 5. NEXT STEPS
+
 - <what to do next, or what is unknown>
-- <where the full data/outputs are: file paths>
+- <where the full data is: file paths>
 
-Rules of the template: same 5 sections in the same order every time; use the language of Juan's message (in Spanish: OBJETIVO, ALCANCE, RESULTADOS, CONCLUSIONES, SIGUIENTES PASOS); no tables in sections 1-4 (a table only in 5 or as an appendix, if Juan asked for it); at most 2 numbers per bullet; outputs, diffs and step tables go after section 5 under "APPENDIX" only when the task asks to show them.
+Rule of the template: Section headings are markdown headings (##) on their own line, with a blank line before and after. In Spanish: OBJETIVO, ALCANCE, RESULTADOS, CONCLUSIONES, SIGUIENTES PASOS; header columns Tarea, Fecha, Estado.
 
-Good example (copy verbatim):
-REPORT — Answer checker (answer_lint)
-Task: build and validate the answer checker · Date: 2026-12-10 · Status: done, pending Juan's review
+Good example (markdown):
 
-1. OBJECTIVE
+# REPORT — Answer checker (answer_lint)
+
+| Task | Date | Status |
+|---|---|---|
+| Build and validate the answer checker | 2026-12-10 | Done; pending Juan's review |
+
+## 1. OBJECTIVE
+
 Measure whether the agent's answers follow published writing standards, and check that the measure agrees with Juan's own judgment.
 
-2. SCOPE
-- Included: 15 real sessions (10 before the new rules, 5 after).
-- Not included: sessions without a final answer.
+## 2. SCOPE
 
-3. RESULTS
-- The checker agrees with Juan: it ranks the "chaotic" diagnosis below the "improved" one.
-- Structure improved: every new answer has headings and keeps details at the end.
-- Narration between tool calls fell by about 80%, but did not disappear.
-- Sentences got longer. This is the only measure that got worse.
+- **Included:** 15 real sessions (10 before the new rules, 5 after).
+- **Not included:** sessions without a final answer.
 
-4. CONCLUSIONS
+## 3. RESULTS
+
+- **Agreement:** the checker ranks the "chaotic" diagnosis below the "improved" one, like Juan.
+- **Structure:** every new answer has headings and keeps details at the end.
+- **Narration:** text between tool calls fell by about 80%, but did not disappear.
+- **Sentences:** they got longer. This is the only measure that got worse.
+
+## 4. CONCLUSIONS
+
 - The new rules work for structure.
 - Sentence length still needs work.
 - With only 5 new answers, the result is preliminary.
 
-5. NEXT STEPS
+## 5. NEXT STEPS
+
 - Measure again when there are at least 10 new answers.
-- Full numbers: scratch/answer-lint/before.csv and after.csv.
+- Full numbers: `scratch/answer-lint/before.csv` and `after.csv`.
 
 Bad example: scratch/render/lint_report_v2.md — why it is bad: title packed with numbers; 7 numbers in the first paragraph; five tables; section names change every report; two screens long when the decision fits in one.
 
