@@ -335,6 +335,9 @@
               command: /usr/bin/python3
               args: [ '/home/jkzero/biblioteca/src/library_server.py' ]
               cwd: /home/jkzero/biblioteca
+              # Tree auto-update at server startup, only for this preset (2026-12-10).
+              env:
+                BIBLIOTECA_ARBOL_AUTOUPDATE: '1'
               toolCallTimeoutMs: 10000
           - id: biblioteca-cue
             name: dsh-biblioteca-cue
