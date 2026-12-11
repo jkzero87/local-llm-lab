@@ -342,6 +342,8 @@
               # Tree auto-update at server startup, only for this preset (2026-12-10).
               env:
                 BIBLIOTECA_ARBOL_AUTOUPDATE: '1'
+                # Unified catalog CSV from hdd-indice's actualizar_todo.sh (00 INDICE).
+                BIBLIOTECA_INDEX_CSV: '/mnt/hdd/00 INDICE/catalogo_todo.csv'
               toolCallTimeoutMs: 10000
           - id: biblioteca-cue
             name: dsh-biblioteca-cue
