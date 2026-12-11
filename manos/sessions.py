@@ -43,7 +43,7 @@ except Exception:  # no tz data: Colombia does not observe DST, UTC-5 year-round
 
 SESSIONS_DIR = Path.home() / ".local" / "share" / "deepseek-harness" / "sessions"
 
-LOG_NAMES = ("session.v4.jsonl.zst", "session.v4.jsonl")
+LOG_NAMES = ("session.v4.jsonl.zstd", "session.v4.jsonl.zst", "session.v4.jsonl")
 
 
 class SessionNotFound(FileNotFoundError):
@@ -56,7 +56,7 @@ class SessionNotFound(FileNotFoundError):
 def resolve_session_path(path_or_id: str | Path, root: Path | None = None) -> Path:
     """Resolve a session file, session directory or session id to the log file.
 
-    Accepts a direct path to ``session.v4.jsonl[.zst]`` or to the session directory, or an
+    Accepts a direct path to ``session.v4.jsonl[.zst|.zstd]`` or to the session directory, or an
     id like ``session-01809f3e-...`` (a bare uuid also works) searched across all cwd dirs.
     """
     root = Path(root) if root is not None else SESSIONS_DIR
