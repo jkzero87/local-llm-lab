@@ -250,6 +250,10 @@
             name: '@deepseek-ai/dsh-skill-filesystem'
           - id: tool-skill
             name: '@deepseek-ai/dsh-tool-skill'
+            # 2026-12-10 speed cleanup: no skills installed (~/.dsh/skills, ~/.agents/skills absent);
+            # the 91-token tool had nothing to load. Bring it back by flipping this to false
+            # (or deleting it) once a skill is installed.
+            disabled: true
           - id: planning
             name: cordis:group
             group: true
@@ -338,6 +342,8 @@
               # Tree auto-update at server startup, only for this preset (2026-12-10).
               env:
                 BIBLIOTECA_ARBOL_AUTOUPDATE: '1'
+                # Unified catalog CSV from hdd-indice's actualizar_todo.sh (00 INDICE).
+                BIBLIOTECA_INDEX_CSV: '/mnt/hdd/00 INDICE/catalogo_todo.csv'
               toolCallTimeoutMs: 10000
           - id: biblioteca-cue
             name: dsh-biblioteca-cue
@@ -345,12 +351,19 @@
               dbPath: /home/jkzero/biblioteca/data/library.db
               minIdf: 5.0
               maxCuesPerTurn: 2
+          # 2026-12-10 speed cleanup: the web-app bundle's harness-dev-context row is disabled
+          # profile-wide (~258 tokens/request; profiles/desktop/cordis.patch.yml). Remounted here
+          # so only completo-qwen4 keeps the harness-dev / web GUI rebuild context. Undo: delete.
+          - id: harness-dev-context-completo
+            name: '@deepseek-ai/dsh-harness-dev-context'
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
               prefix: You are a coding agent powered by the {{model}} model.
               # Desktop (Electron) only; production (non-Electron) keeps the working-directory line unchanged.
-              suffix: !!js "process.versions.electron ? 'QWEN4 PROFILE (machine facts only; behavioural rules enter only after a failure seen in a Qwen4 session; ledger in ~/local-llm-lab/rules/LEDGER.md): MACHINE FACT: Never stop, restart or reconfigure the model server that runs you (Basalt on port 8094, launched by manifiestate_qwen4 and stopped by chao), and never run chao, manifiestate* or benchmark scripts; ask the user. Stopping it ends your session.' : 'Your working directory is {{cwd}}.'"
+              # 2026-12-10: the biblioteca rule (old ~/.dsh/AGENTS.md rule 8) lives here, in this preset only:
+              # library_search/library_open are mounted in completo-qwen4 and nowhere else.
+              suffix: !!js "process.versions.electron ? 'QWEN4 PROFILE (machine facts only; behavioural rules enter only after a failure seen in a Qwen4 session; ledger in ~/local-llm-lab/rules/LEDGER.md): MACHINE FACT: Never stop, restart or reconfigure the model server that runs you (Basalt on port 8094, launched by manifiestate_qwen4 and stopped by chao), and never run chao, manifiestate* or benchmark scripts; ask the user. Stopping it ends your session. Your past work sessions are searchable with library_search and library_open; when a task continues earlier work, search there first.' : 'Your working directory is {{cwd}}.'"
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:
@@ -373,6 +386,10 @@
             name: '@deepseek-ai/dsh-skill-filesystem'
           - id: tool-skill
             name: '@deepseek-ai/dsh-tool-skill'
+            # 2026-12-10 speed cleanup: no skills installed (~/.dsh/skills, ~/.agents/skills absent);
+            # the 91-token tool had nothing to load. Bring it back by flipping this to false
+            # (or deleting it) once a skill is installed.
+            disabled: true
           - id: planning
             name: cordis:group
             group: true
