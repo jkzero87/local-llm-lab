@@ -5,7 +5,7 @@ Working branches: `fast-default` (local-llm-lab) and `fast-start` (biblioteca). 
 | Feature | By default | How to turn it on |
 |---|---|---|
 | Report template + visual render loop (scratch/answer.md + render_answer.py + read_image) | OFF: answers are direct | Juan's message contains `#informe` (rule 16 of ~/.dsh/AGENTS.md) |
-| Biblioteca: MCP server `library_server.py` + `dsh-biblioteca-cue` | OFF in the default preset `standard-light-qwen4` | Pick the preset `completo-qwen4` (Standard Light · Qwen4 · completo) in the app |
+| Biblioteca: MCP server `library_server.py` + `dsh-biblioteca-cue` | ON in the default preset `standard-light-qwen4` since 2026-12-14 (also in `completo-qwen4`) | Already ON; nothing to do |
 | Tree auto-update at biblioteca server start | OFF | Environment variable `BIBLIOTECA_ARBOL_AUTOUPDATE=1` when starting the server, or manually: `.venv/bin/python src/arbol_update.py` (in ~/biblioteca) |
 
 ## How to undo everything
