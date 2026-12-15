@@ -351,6 +351,10 @@
               dbPath: /home/jkzero/biblioteca/data/library.db
               minIdf: 5.0
               maxCuesPerTurn: 2
+              # 2026-12-14 place map (rust-lab ses mapa-now, once per session, ~100 ms). Undo: delete these 4 lines.
+              mapaNow:
+                bin: /home/jkzero/rust-lab/target/release/ses
+                budget: 150
           # 2026-12-10 speed cleanup: the web-app bundle's harness-dev-context row is disabled
           # profile-wide (~258 tokens/request; profiles/desktop/cordis.patch.yml). Remounted here
           # so only completo-qwen4 keeps the harness-dev / web GUI rebuild context. Undo: delete.
