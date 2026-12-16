@@ -55,7 +55,7 @@ Then I wrote plugins where the runtime fell short:
 
 ## 5. Shipping the desktop app on Linux
 
-DeepSeek Harness ships a desktop app without a Linux build, so I built one: [dsh-desktop-linux](https://github.com/jkzero87/dsh-desktop-linux), based on a community Linux patch set, with CI that builds the AppImage on every version tag and releases up to v0.2.2-rc.5-linux-port.1.
+DeepSeek Harness ships a desktop app without a Linux build, so I built one: [dsh-desktop-linux](https://github.com/jkzero87/dsh-desktop-linux), based on a community Linux patch set, with CI that builds the AppImage on every version tag and releases up to v0.3.0-rc.2-linux-port.2 (December 16, 2026), which also carries a sidebar performance fix of my own ([PR #29](https://github.com/jkzero87/dsh-desktop-linux/pull/29)).
 
 Measured in the port: telemetry is off by default (0 connections to the telemetry collector in 2 minutes of use), and admitting a pasted 4K photo (5.6 MB) went from 1,110 ms to 602–693 ms.
 
