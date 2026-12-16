@@ -1,0 +1,6 @@
+# dsh-notify: desktop notification on approval requests and on turns that completed after >= minTurnMs.
+- insert:
+    - id: dsh-notify
+      name: dsh-notify
+      config:
+        minTurnMs: 30000
