@@ -357,32 +357,6 @@
         description: Sin workflow, subagents, ralph ni goals. Compactación por reserva, ventana - 2048 - 21504 (107.520 en 128K), resumen 8192.
         order: 7
         plugins:
-          # biblioteca (opt-in, 2026-12-10 fast by default): MCP server + in-turn cues,
-          # only for this preset. The global layer no longer carries them.
-          - id: mcp-biblioteca
-            name: '@deepseek-ai/dsh-mcp-client'
-            config:
-              serverName: biblioteca
-              transport: stdio
-              command: /usr/bin/python3
-              args: [ '/home/jkzero/biblioteca/src/library_server.py' ]
-              cwd: /home/jkzero/biblioteca
-              # Tree auto-update at server startup, only for this preset (2026-12-10).
-              env:
-                BIBLIOTECA_ARBOL_AUTOUPDATE: '1'
-                # Unified catalog CSV from hdd-indice's actualizar_todo.sh (00 INDICE).
-                BIBLIOTECA_INDEX_CSV: '/mnt/hdd/00 INDICE/catalogo_todo.csv'
-              toolCallTimeoutMs: 10000
-          - id: biblioteca-cue
-            name: dsh-biblioteca-cue
-            config:
-              dbPath: /home/jkzero/biblioteca/data/library.db
-              minIdf: 5.0
-              maxCuesPerTurn: 2
-              # 2026-12-14 place map (rust-lab ses mapa-now, once per session, ~100 ms). Undo: delete these 4 lines.
-              mapaNow:
-                bin: /home/jkzero/rust-lab/target/release/ses
-                budget: 150
           # 2026-12-10 speed cleanup: the web-app bundle's harness-dev-context row is disabled
           # profile-wide (~258 tokens/request; profiles/desktop/cordis.patch.yml). Remounted here
           # so only completo-qwen4 keeps the harness-dev / web GUI rebuild context. Undo: delete.
@@ -393,9 +367,7 @@
             config:
               prefix: You are a coding agent powered by the {{model}} model.
               # Desktop (Electron) only; production (non-Electron) keeps the working-directory line unchanged.
-              # 2026-12-10: the biblioteca rule (old ~/.dsh/AGENTS.md rule 8) lives here, in this preset only:
-              # library_search/library_open are mounted in completo-qwen4 and standard-light-qwen4.
-              suffix: !!js "process.versions.electron ? 'QWEN4 PROFILE (machine facts only; behavioural rules enter only after a failure seen in a Qwen4 session; ledger in ~/local-llm-lab/rules/LEDGER.md): MACHINE FACT: Never stop, restart or reconfigure the model server that runs you (Basalt on port 8094, launched by manifiestate_qwen4 and stopped by chao), and never run chao, manifiestate* or benchmark scripts; ask the user. Stopping it ends your session. Your past work sessions are searchable with library_search and library_open; when a task continues earlier work, search there first. When the question is about a folder or file, call library_search with path (the folder or file) instead of words; use words only for topics.' : 'Your working directory is {{cwd}}.'"
+              suffix: !!js "process.versions.electron ? 'QWEN4 PROFILE (machine facts only; behavioural rules enter only after a failure seen in a Qwen4 session; ledger in ~/local-llm-lab/rules/LEDGER.md): MACHINE FACT: Never stop, restart or reconfigure the model server that runs you (Basalt on port 8094, launched by manifiestate_qwen4 and stopped by chao), and never run chao, manifiestate* or benchmark scripts; ask the user. Stopping it ends your session.' : 'Your working directory is {{cwd}}.'"
           - id: agent-instructions
             name: '@deepseek-ai/dsh-agent-instructions'
             config:
