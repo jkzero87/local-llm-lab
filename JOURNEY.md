@@ -12,9 +12,9 @@ Every number below comes from a file in my repositories, and the link next to it
 | July–August | Two agent designs run as one experiment: two coordinated models vs one model with tools | [suach](https://github.com/jkzero87/data-engineer-prep/blob/main/llm/suach/PROJECT_TRUTH.md), [chimi](https://github.com/jkzero87/chimi) |
 | August–September | llama.cpp built from source; the 27B's context went 8,192 → 32,768 → 73,728 | [local-llm-lab](README.md) |
 | September–October | Adopted DeepSeek Harness as the agent runtime and wrote plugins for it | [dsh-compaction-select](https://github.com/jkzero87/dsh-compaction-select), [dsh-cite-sources](https://github.com/jkzero87/dsh-cite-sources) |
-| October | Linux build of the DeepSeek Harness desktop app, released through CI | [dsh-desktop-linux](https://github.com/jkzero87/dsh-desktop-linux) |
-| November | Memory for the agent; Inkling 2 Mini replaced the 27B as the daily model | [biblioteca](https://github.com/jkzero87/biblioteca), [notes](notes/2026-11-30-27b-vs-inkling.md) |
-| December | Qwen4-35B-A3B on Basalt; a fix contributed upstream; manos and tablero | [notes](notes/2026-12-05-basalt-main.md), [manos](manos/README.md), [tablero](tablero/README.md) |
+| October | Linux build of the DeepSeek Harness desktop app, released through CI — latest release v0.2.2-rc.5-linux-port.1; the 0.3.0-rc.2 merge sits in draft PR #27, not released yet | [dsh-desktop-linux](https://github.com/jkzero87/dsh-desktop-linux) |
+| November | Memory for the agent; Inkling 2 Mini replaced the 27B as the daily model — a role that moved to Qwen4 on Basalt in December | [biblioteca](https://github.com/jkzero87/biblioteca), [notes](notes/2026-11-30-27b-vs-inkling.md) |
+| December | Qwen4-35B-A3B on Basalt; a fix contributed upstream; an agent that does not get cut off and remembers more; manos and tablero | [notes](notes/2026-12-05-basalt-main.md), [dsh-desktop-linux](https://github.com/jkzero87/dsh-desktop-linux), [biblioteca](https://github.com/jkzero87/biblioteca), [manos](manos/README.md), [tablero](tablero/README.md) |
 
 ## 1. The machine and the first agent
 
@@ -95,6 +95,15 @@ The rules that keep it honest:
 - [es-eval](https://github.com/jkzero87/es-eval) — a pre-registered measurement of whether Spanish speakers pay more: the 27B reasons about 50% longer in Spanish than in English (ratio 1.50 on MGSM). The prompt-level fix cut the gap by 28% but missed its pre-registered targets, so it was closed as a fail.
 - [es-reasoning-finetune](https://github.com/jkzero87/es-reasoning-finetune) and [es-audit](https://github.com/jkzero87/es-audit) — the follow-up: LoRA fine-tuning on this card against the measured Spanish reading overhead (1.5401×), with a human audit of the benchmark translations first.
 - [esp32cam](https://github.com/jkzero87/esp32cam) — a ~$10 camera that recognizes people at the door and talks with them through the local model; face detection takes ~2 ms per frame and nothing goes to the cloud.
+
+## 10. December: an agent that does not get cut off and remembers more
+
+The model change is in §6. The agent's own tools changed too this month:
+
+- **It does not get cut off anymore.** When a reply hits the token cap, dsh ends the turn mid-work. The dsh-auto-continue plugin (0.2.0, in [dsh-desktop-linux](https://github.com/jkzero87/dsh-desktop-linux)) watches for a `turn/end` whose reason is `max-tokens` and continues the turn in a new one through a follow-up message, up to three times by default. It came from a session on 2026-11-24 where the agent hit the cap mid-task.
+- **It remembers more.** [biblioteca](https://github.com/jkzero87/biblioteca) no longer indexes only its own sessions: Claude Code session logs are extracted as cards (2026-12-14), and `library_open` reads Claude Code `.jsonl` sessions directly (2026-12-15). The library holds 826 cards.
+- **The agent reads its own sessions.** [rust-lab](https://github.com/jkzero87/rust-lab) grew a set of `ses` subcommands beside the image proxy: an in-process parallel reader for dsh session logs (stats, grep), a turn-by-turn census, per-turn labels of rediscovered paths and errors, a live place map (`mapa-now`) and an automatic profile (`perfil`), plus an offline Qwen4 token counter verified against Basalt's `/tokenize`.
+- **The audit gained machine reviewers.** The audit of the Spanish benchmark translations ([es-audit](https://github.com/jkzero87/es-audit)) added three AI reviewers on the full sets — Qwen4-35B-A3B and Inkling 2 Mini as dsh agents at xhigh effort, and Claude in chat — applying the same criterion as the human review ([note](https://github.com/jkzero87/es-audit/blob/main/notes/2026-12-09-ai-review-and-effort.md)).
 
 ## Map of the repositories
 

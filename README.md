@@ -3,17 +3,18 @@
 **Start here: [JOURNEY.md](JOURNEY.md) — how one 16 GB GPU in a home PC became a local agent that builds and measures its own tools.**
 
 Measurement notes from running local models on a single RTX 5060 Ti (16 GB):
-a dense 27B, a large MoE (Flash-Next) with its experts in system RAM, and a looped MoE (Inkling 2 Mini) that became the daily model — on llama.cpp and on Strata — and from configuring an agent harness (dsh) on top.
+a dense 27B, a large MoE (Flash-Next) with its experts in system RAM, and a looped MoE (Inkling 2 Mini) that became the daily model — on llama.cpp and on Strata, now superseded by Qwen4-35B-A3B on Basalt — and from configuring an agent harness (dsh) on top.
 
 **Hardware.** RTX 5060 Ti 16 GB (compute capability 12.0, driver 595.91.07),
 Ryzen 5 5600G, 61 GB RAM visible to the OS, DDR4-3200 dual channel, PCIe 3.0 x8
 (fixed by the A520 board + 5600G), Ubuntu.
 
-**Models on disk now** (`~/models`):
+**Models on disk now** (`~/models`, plus the Basalt packs under `~/engines/`):
 
 | Model | Files | Served by |
 |---|---|---|
-| Inkling 2 Mini GSQ-RCO IQ3_S + ISTA DSpark Q8_0 drafter + mmproj BF16 | 10.64 GiB (+ 0.38 GiB drafter + 0.60 GiB mmproj) | llama.cpp b12868 (`~/llama.cpp-inkling`), `:8092`, daily |
+| Qwen4-35B-A3B NVFP4 (Basalt pack) | 43.01 GiB (single file) | Basalt 0.7.2 (`~/engines/basalt-0.7.2`), `:8094`, daily |
+| Inkling 2 Mini GSQ-RCO IQ3_S + ISTA DSpark Q8_0 drafter + mmproj BF16 | 10.64 GiB (+ 0.38 GiB drafter + 0.60 GiB mmproj) | llama.cpp b12868 (`~/llama.cpp-inkling`), `:8092` |
 | Qwen3.8-27B GSQ-RCO IQ3_S + MTP head | 11.29 GiB (+ 0.86 GiB mmproj) | llama.cpp build 10751, `:8092`, fallback |
 
 Flash-Next and the Qwen3.5-4B are no longer on disk; their measurements stay in
@@ -398,12 +399,19 @@ What it changed: Inkling is the daily model and the 27B is the fallback. The gap
 
 ## How the stack is launched
 
-One 16 GB GPU, one model server at a time on `:8092`. Every launcher refuses to
-start while `:8092` is taken, and `chao` stops whatever runs (model on `:8092`,
-imgproxy on `:8091`, and dsh web on `:3080` if left running), waits for each
-process to really exit, and prints GPU memory in use.
+One 16 GB GPU, one model server at a time: `:8094` for the Basalt daily model,
+`:8092` for the llama.cpp launchers below. Every launcher refuses to start while
+a model port is taken, and `chao` stops whatever runs (model server, imgproxy on
+`:8091`, and dsh web on `:3080` if left running), waits for each process to
+really exit, and prints GPU memory in use.
 
-**Daily model (since 2026-11-30): Inkling 2 Mini GSQ-RCO IQ3_S + DSpark drafter**
+**Daily model: Qwen4-35B-A3B NVFP4 on Basalt 0.7.2** — `~/bin/manifiestate_qwen4`
+(`:8094`; `--max-context 131072 --kv int8`; `--reasoning-effort medium
+--reasoning-budget-tokens 16384`; `--drafter dflash2`; `--vision dynamic
+--max-running 1`). Engine in `~/engines/basalt-0.7.2`, pack in
+`~/engines/basalt-qwen4/models/`.
+
+**Previous daily model (2026-11-30 to 2026-12): Inkling 2 Mini GSQ-RCO IQ3_S + DSpark drafter**
 - `manifiestate_moe` — text mode, `~/bin/start_inkling_gsq.sh` (c163840, `-ub 64`,
   `--spec-draft-n-ubatch 64 --spec-draft-n-max 2`, `:8092`). It does not adopt a
   model already on `:8092`; it refuses instead (run `chao` first).
