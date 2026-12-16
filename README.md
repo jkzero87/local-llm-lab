@@ -7,6 +7,8 @@ a dense 27B, a large MoE (Flash-Next) with its experts in system RAM, and a loop
 
 **December 15.** The one-tool search toolbox from my dsh-free-search fork was merged upstream as [PR #220](https://github.com/DDDMUC/dsh-free-search/pull/220) on December 16 (2,723 → 884 plugin-scoped tokens), and reasoning effort was measured at three levels on real Basalt tasks — both in [JOURNEY §10](JOURNEY.md).
 
+**December 16.** The desktop app's flat session list now renders 50 rows instead of all 807 (renderer CPU per New Session click 3.69 s → 0.76 s, release v0.3.0-rc.2-linux-port.2), plus desktop notifications (dsh-notify) and a measured, cheaper personal skin — in [JOURNEY §11](JOURNEY.md).
+
 **Hardware.** RTX 5060 Ti 16 GB (compute capability 12.0, driver 595.91.07),
 Ryzen 5 5600G, 61 GB RAM visible to the OS, DDR4-3200 dual channel, PCIe 3.0 x8
 (fixed by the A520 board + 5600G), Ubuntu.
