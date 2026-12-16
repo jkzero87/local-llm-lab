@@ -14,7 +14,7 @@ Ryzen 5 5600G, 61 GB RAM visible to the OS, DDR4-3200 dual channel, PCIe 3.0 x8
 | Model | Files | Served by |
 |---|---|---|
 | Qwen4-35B-A3B NVFP4 (Basalt pack) | 43.01 GiB (single file) | Basalt 0.7.2 (`~/engines/basalt-0.7.2`), `:8094`, daily |
-| Inkling 2 Mini GSQ-RCO IQ3_S + ISTA DSpark Q8_0 drafter + mmproj BF16 | 10.64 GiB (+ 0.38 GiB drafter + 0.60 GiB mmproj) | llama.cpp b12868 (`~/llama.cpp-inkling`), `:8092` |
+| Inkling 2 Mini NVFP4-MX8 (Basalt pack) | 18.26 GiB | Basalt 0.7.2 (`~/engines/basalt-0.7.2`), `:8093` |
 | Qwen3.8-27B GSQ-RCO IQ3_S + MTP head | 11.29 GiB (+ 0.86 GiB mmproj) | llama.cpp build 10751, `:8092`, fallback |
 
 Flash-Next and the Qwen3.5-4B are no longer on disk; their measurements stay in
@@ -412,12 +412,11 @@ really exit, and prints GPU memory in use.
 `~/engines/basalt-qwen4/models/`.
 
 **Previous daily model (2026-11-30 to 2026-12): Inkling 2 Mini GSQ-RCO IQ3_S + DSpark drafter**
-- `manifiestate_moe` — text mode, `~/bin/start_inkling_gsq.sh` (c163840, `-ub 64`,
-  `--spec-draft-n-ubatch 64 --spec-draft-n-max 2`, `:8092`). It does not adopt a
-  model already on `:8092`; it refuses instead (run `chao` first).
-- `manifiestate_moe_v` — vision mode (same plus `mmproj`, via imgproxy `:8091`),
-  c131072 (daily mode).
-- Launch flags live in `~/bin/start_inkling_gsq*.sh`; all numbers in
+- Now launched on Basalt: `~/bin/manifiestate_inkling` (engine `~/engines/basalt-0.7.2`,
+  pack `~/engines/basalt/models/Inkling-2-Mini-NVFP4-MX8.basalt`, `:8093`). It refuses to
+  start if `:8092` or `:8093` is already listening.
+- The llama.cpp launchers (`manifiestate_moe` / `manifiestate_moe_v`, `~/bin/start_inkling_gsq*.sh`)
+  served the GSQ-RCO IQ3_S GGUF on `:8092`; that model is no longer on disk. Its numbers stay in
   [kb/models/inkling-2-mini.md](kb/models/inkling-2-mini.md).
 
 **Fallback: Qwen3.8-27B GSQ-RCO IQ3_S + MTP** — `manifiestate` (c65536, `:8092`)
