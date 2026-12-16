@@ -1,0 +1,79 @@
+/* Neon Nocturno 0.2 by Jkzero. Cyberpunk-noir wallpaper + neon accents. Dark mode only; CSS only, no animations. */
+body[data-ds-dark-theme] {
+  --nn-bg:#050E14; --nn-sidebar:#040E14EB; --nn-card:#081820E0; --nn-card-solid:#0A1C24;
+  --nn-line:#17474D; --nn-cyan:#22E4F2; --nn-magenta:#FF2E88; --nn-amber:#FFB347; --nn-ink:#E3F4F4;
+  --nn-dim:.40;
+  --nn-brand:url(assets/brand.svg); --nn-wall:url(assets/wallpaper.jpg);
+  --dsw-specific-sidebar-fill:transparent;
+  --dsw-specific-sidebar-nav-item-hover:#22E4F214;
+  --dsw-specific-sidebar-nav-item-active:#22E4F224;
+  --dsw-specific-sidebar-nav-item-active-accent:#22E4F233;
+  --dsw-specific-input-major:var(--nn-card);
+  --dsw-alias-bg-layer-1:var(--nn-card-solid);
+  --dsw-alias-button-primary-fill:#C21E6A;
+  --dsw-alias-button-primary-hover:#E02A7C;
+  --dsw-alias-button-primary-dimmed:#FF2E8833;
+  --dsw-alias-button-info-fill:var(--nn-magenta);
+  --dsw-alias-button-info-hover:#FF5AA2;
+  --dsw-alias-button-ghost-active-fill:#22E4F222;
+  --dsw-alias-button-ghost-active-hover:#22E4F233;
+  --dsw-alias-button-ghost-active-border:#22E4F266;
+  --dsh-input-card-blur:0px; --dsh-composer-accessory-blur:0px; --dsh-bubble-blur:0px;
+  color:var(--nn-ink);
+  /* scanlines are a static background layer now, not a full-window overlay that is recomposited every frame */
+  background:repeating-linear-gradient(0deg,#FFFFFF05 0 1px,transparent 1px 3px), linear-gradient(rgba(3,9,13,var(--nn-dim)),rgba(3,9,13,var(--nn-dim))), var(--nn-wall) center 55%/cover no-repeat, var(--nn-bg);
+}
+/* let the wallpaper show through the big surfaces */
+body[data-ds-dark-theme] :is([data-dsh-surface="root"],[data-dsh-surface="conversation"],[data-dsh-surface="session-header"],[data-dsh-part="scrollport"]) { background-color:transparent; background-image:none; }
+body[data-ds-dark-theme] [data-dsh-surface="root"] > :first-child { background-color:transparent; }
+body[data-ds-dark-theme] [data-dsh-surface="settings"] { background-color:#050E14EE; }
+body[data-ds-dark-theme] [data-dsh-surface="settings"] [data-slot="settings.section"] { background-color:transparent; }
+/* sidebar: smoked glass with a neon edge */
+body[data-ds-dark-theme] [data-dsh-surface="sidebar"] {
+  /* pre-blurred copy of the wallpaper, pinned to the window like the body one: looks like frosted glass, costs no live blur */
+  background:linear-gradient(#040E14C7,#040E14C7), url(assets/wallpaper-blur.jpg) center 55%/cover no-repeat fixed; text-shadow:0 1px 2px #000000CC;
+  border-right:1px solid transparent;
+  border-image:linear-gradient(180deg,#22E4F2,#FF2E88 55%,#FFB34700) 1;
+}
+body[data-ds-dark-theme] [data-dsh-surface="sidebar"] > :first-child { background-color:transparent; }
+body[data-ds-dark-theme] [data-dsh-surface="sidebar"] svg { color:var(--nn-cyan); }
+/* brand mark */
+body[data-ds-dark-theme] [data-dsh-surface="sidebar"] > :first-child > [data-window-drag="true"] {
+  height:96px; min-height:96px; margin:0; padding:10px 0; border:0 none;
+  background:var(--nn-brand) 12px center/auto 76px no-repeat;
+}
+body[data-ds-dark-theme] [data-dsh-surface="sidebar"] [data-window-drag="true"] > button:has([data-slot="sidebar.brand.name"]) { height:100%; width:100%; padding:0; }
+body[data-ds-dark-theme] [data-dsh-surface="sidebar"] [data-window-drag="true"] > button:has([data-slot="sidebar.brand.name"]) > span { visibility:hidden; }
+/* New Session: neon tube button */
+body[data-ds-dark-theme] [data-dsh-part="new-session"] {
+  background-color:#FF2E8812; border:1px solid #FF2E8899; border-radius:8px; color:#FFD6E8;
+  box-shadow:0 0 10px #FF2E8833, inset 0 0 8px #FF2E8822; transition:box-shadow .15s, border-color .15s;
+}
+body[data-ds-dark-theme] [data-dsh-part="new-session"]:hover { border-color:var(--nn-magenta); box-shadow:0 0 18px #FF2E8866, inset 0 0 10px #FF2E8833; }
+body[data-ds-dark-theme] [data-dsh-part="new-session"] svg { color:var(--nn-magenta); }
+/* hero title */
+body[data-ds-dark-theme] [class*="titleGroup"] { color:#C9FBF6; text-shadow:0 0 10px #22E4F299, 0 0 28px #22E4F244; }
+/* composer */
+body[data-ds-dark-theme] [data-dsh-surface="composer"] :is([data-composer-shell],[data-composer-card],form) {
+  background-color:var(--nn-card); border:1px solid var(--nn-line); border-radius:10px; box-shadow:0 8px 30px #00000066;
+  transition:border-color .15s, box-shadow .15s;
+}
+body[data-ds-dark-theme] [data-dsh-surface="composer"] :is([data-composer-shell],[data-composer-card],form):focus-within {
+  border-color:var(--nn-cyan); box-shadow:0 0 0 1px #22E4F255, 0 0 22px #22E4F244, 0 8px 30px #00000066;
+}
+body[data-ds-dark-theme] [data-dsh-part="composer-input"] { caret-color:var(--nn-magenta); }
+/* chat bubbles */
+body[data-ds-dark-theme] :is([data-chat-flow-kind="user"],[data-chat-flow-kind="steering"],[data-submission-echo],[data-pending-steering]) { background-color:transparent; }
+body[data-ds-dark-theme] :is([data-chat-flow-kind="user"],[data-chat-flow-kind="steering"],[data-submission-echo],[data-pending-steering]) [data-message-bubble] {
+  background-color:var(--nn-card); border:1px solid var(--nn-line); border-left:3px solid var(--nn-magenta); border-radius:8px;
+  box-shadow:-4px 0 14px #FF2E8822;
+}
+/* session header */
+body[data-ds-dark-theme] [data-dsh-surface="session-header"] > :first-child { background-color:#040E14B3; border-bottom:1px solid var(--nn-line); }
+body[data-ds-dark-theme] [data-dsh-surface="session-header"] [role="tab"][aria-selected="true"] { color:var(--nn-cyan); text-shadow:0 0 8px #22E4F288; }
+/* scrollbars */
+body[data-ds-dark-theme] ::-webkit-scrollbar { width:8px; height:8px; }
+body[data-ds-dark-theme] ::-webkit-scrollbar-track { background:transparent; }
+body[data-ds-dark-theme] ::-webkit-scrollbar-thumb { background:#17474D; border-radius:4px; }
+body[data-ds-dark-theme] ::-webkit-scrollbar-thumb:hover { background:var(--nn-cyan); }
+body[data-ds-dark-theme] ::selection { background:#FF2E8866; color:#FFFFFF; }
