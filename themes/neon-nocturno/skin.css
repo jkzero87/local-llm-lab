@@ -76,4 +76,10 @@ body[data-ds-dark-theme] ::-webkit-scrollbar { width:8px; height:8px; }
 body[data-ds-dark-theme] ::-webkit-scrollbar-track { background:transparent; }
 body[data-ds-dark-theme] ::-webkit-scrollbar-thumb { background:#17474D; border-radius:4px; }
 body[data-ds-dark-theme] ::-webkit-scrollbar-thumb:hover { background:var(--nn-cyan); }
-body[data-ds-dark-theme] ::selection { background:#FF2E8866; color:#FFFFFF; }
+body[data-ds-dark-theme] ::selection { background:#FF2E8866; color:#FFFFFF; }/* hero badge: upstream always shows "Preview" next to the headline; show JKZ instead */
+body[data-ds-dark-theme] [class*="previewBadge"] {
+  font-size:0; background:#FF2E8814; border:1px solid #FF2E88AA; box-shadow:0 0 10px #FF2E8844;
+}
+body[data-ds-dark-theme] [class*="previewBadge"]::after {
+  content:"JKZ"; font-size:12px; font-weight:700; letter-spacing:.18em; color:#FFD6E8; text-shadow:0 0 6px #FF2E88;
+}
