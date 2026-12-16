@@ -14,7 +14,7 @@ Every number below comes from a file in my repositories, and the link next to it
 | September–October | Adopted DeepSeek Harness as the agent runtime and wrote plugins for it | [dsh-compaction-select](https://github.com/jkzero87/dsh-compaction-select), [dsh-cite-sources](https://github.com/jkzero87/dsh-cite-sources) |
 | October | Linux build of the DeepSeek Harness desktop app, released through CI — latest release v0.2.2-rc.5-linux-port.1; the 0.3.0-rc.2 merge sits in draft PR #27, not released yet | [dsh-desktop-linux](https://github.com/jkzero87/dsh-desktop-linux) |
 | November | Memory for the agent; Inkling 2 Mini replaced the 27B as the daily model — a role that moved to Qwen4 on Basalt in December | [biblioteca](https://github.com/jkzero87/biblioteca), [notes](notes/2026-11-30-27b-vs-inkling.md) |
-| December | Qwen4-35B-A3B on Basalt; a fix contributed upstream; an agent that does not get cut off and remembers more; manos and tablero | [notes](notes/2026-12-05-basalt-main.md), [dsh-desktop-linux](https://github.com/jkzero87/dsh-desktop-linux), [biblioteca](https://github.com/jkzero87/biblioteca), [manos](manos/README.md), [tablero](tablero/README.md) |
+| December | Qwen4-35B-A3B on Basalt; contributions upstream — a Basalt fix and the dsh-free-search toolbox (PR #220); an agent that does not get cut off and remembers more; manos and tablero | [notes](notes/2026-12-05-basalt-main.md), [dsh-free-search#220](https://github.com/DDDMUC/dsh-free-search/pull/220), [dsh-desktop-linux](https://github.com/jkzero87/dsh-desktop-linux), [biblioteca](https://github.com/jkzero87/biblioteca), [manos](manos/README.md), [tablero](tablero/README.md) |
 
 ## 1. The machine and the first agent
 
@@ -104,6 +104,19 @@ The model change is in §6. The agent's own tools changed too this month:
 - **It remembers more.** [biblioteca](https://github.com/jkzero87/biblioteca) no longer indexes only its own sessions: Claude Code session logs are extracted as cards (2026-12-14), and `library_open` reads Claude Code `.jsonl` sessions directly (2026-12-15). The library holds 826 cards.
 - **The agent reads its own sessions.** [rust-lab](https://github.com/jkzero87/rust-lab) grew a set of `ses` subcommands beside the image proxy: an in-process parallel reader for dsh session logs (stats, grep), a turn-by-turn census, per-turn labels of rediscovered paths and errors, a live place map (`mapa-now`) and an automatic profile (`perfil`), plus an offline Qwen4 token counter verified against Basalt's `/tokenize`.
 - **The audit gained machine reviewers.** The audit of the Spanish benchmark translations ([es-audit](https://github.com/jkzero87/es-audit)) added three AI reviewers on the full sets — Qwen4-35B-A3B and Inkling 2 Mini as dsh agents at xhigh effort, and Claude in chat — applying the same criterion as the human review ([note](https://github.com/jkzero87/es-audit/blob/main/notes/2026-12-09-ai-review-and-effort.md)).
+
+Two more results, both from December 15:
+
+- **The toolbox went upstream.** The dsh-free-search toolbox I built — one `extra_search` tool with a `mode` argument replacing 10 long-tail tool schemas, default off — was ported from my 0.9.100 fork onto upstream and opened as [PR #220](https://github.com/DDDMUC/dsh-free-search/pull/220): ready for review, one commit, 14 files, +370/−18. Measured with the Basalt tokenizer, plugin-scoped (prompt section + all plugin tool schemas): 2,723 tokens with the toolbox off vs 884 with it on — the `extra_search` schema is 220 tokens vs 1,938 for the 10 boxed schemas. The initial port (4 phases: compatibility check, re-implementation + tests, token measurement, packaging + fork) was done by the local agent (Qwen4-35B-A3B on Basalt, dsh 0.3.0-rc.2) in one turn: about 18 minutes of agent work, 163 steps, context peaked near 108K with 2 automatic compactions, and a wiring test caught a real bug in its own code, which it fixed. Upstream moved twice while the PR was being prepared (1.2.2 → 1.2.5 → 1.3.0); the agent rebased it both times, including one conflict git did not flag (a new upstream tool that only registers in one mode broke a toolbox test) and one where upstream rewrote the README. Full suite on the final branch: 163 scripts, 2,326 checks, all passed (baseline 162 / 2,316). One feature stays in my fork: a configurable DuckDuckGo bot-wall cooldown (30 min in my profile vs upstream's 60 s).
+- **Reasoning effort reaches the model on Basalt.** Measured on real tasks today, same model and setup:
+
+  | level | task | steps | median reasoning per step | longest step |
+  |---|---|---|---|---|
+  | xhigh | full port, 4 phases | 163 | ~900 chars | 9,733 chars |
+  | high | rebase with conflicts | 76 | ~886 chars | 7,723 chars |
+  | low | rewrite PR description | 13 | ~506 chars | 8,371 chars |
+
+  The level does reach the model — low thinks about half as much per step — and low was enough for a mechanical task (it made one malformed patch and fixed it itself); high and xhigh looked the same on these tasks. Small sample, different tasks, so this is a working rule (low = mechanical, high = normal agent work, xhigh only when high falls short), not a benchmark; a public reference agrees fixed effort levels are not cost-effective ([arXiv 2610.34491](https://arxiv.org/pdf/2610.34491)). Basalt caps reasoning at 16,384 tokens per response and no step came close: the largest single step output ~3,955 tokens.
 
 ## Map of the repositories
 
