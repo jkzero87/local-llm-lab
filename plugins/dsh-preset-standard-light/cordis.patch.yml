@@ -247,6 +247,9 @@
               mapaNow:
                 bin: /home/jkzero/rust-lab/target/release/ses
                 budget: 150
+              # 2026-12-16 session profile (rust-lab ses perfil, once per session, daily cache ~/.cache/biblioteca/perfil.txt, ~0.9 s on a cache miss). Undo: delete these 3 lines.
+              perfil:
+                bin: /home/jkzero/rust-lab/target/release/ses
           - id: persona
             name: '@deepseek-ai/dsh-persona'
             config:
