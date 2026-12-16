@@ -18,4 +18,10 @@ const slow = []; const h2 = {}
 apply({ on: (n, f) => { h2[n] = f } }, { minTurnMs: 60000, notify: (t, b) => slow.push(t) })
 h2['session/event'](s, { type: 'user' }); h2['session/event'](s, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
 assert.equal(slow.length, 0, 'short turns do not notify')
-console.log('dsh-notify test: 6/6 ok')
+const h3 = {}; const late = []
+apply({ on: (n, f) => { h3[n] = f } }, { minTurnMs: 60000, notify: (t, b) => late.push(t) })
+h3['session/event'](s, { type: 'session/end-seed' })
+h3['session/event'](s, { type: 'turn/start' })
+h3['session/event'](s, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+assert.equal(late.length, 0, 'turn/start resets the clock, so an old idle session does not count as a long turn')
+console.log('dsh-notify test: 7/7 ok')

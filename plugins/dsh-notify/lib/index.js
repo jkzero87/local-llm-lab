@@ -32,12 +32,16 @@ function seconds(ms) {
 export function apply(ctx, config = {}) {
   const minTurnMs = Number.isFinite(Number(config.minTurnMs)) ? Number(config.minTurnMs) : 30000
   const send = typeof config.notify === 'function' ? config.notify : notify
-  // First event seen after the previous turn/end marks the start of the next turn.
+  // turn/start marks the start of a turn; if it was missed (plugin loaded mid-turn), the first event seen does.
   const started = new Map()
 
   ctx.on('session/event', (session, event) => {
     const id = session?.id
     if (id === undefined) return
+    if (event?.type === 'turn/start') {
+      started.set(id, Date.now())
+      return
+    }
     if (event?.type !== 'turn/end') {
       if (!started.has(id)) started.set(id, Date.now())
       return
