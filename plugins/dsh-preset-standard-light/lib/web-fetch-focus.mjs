@@ -240,7 +240,10 @@ function renderSection(s) {
 export function focusText(allSections, query, options = {}) {
   const { budgetTokens, skimBudgetTokens, fallbackTokens, charsPerToken } = { ...DEFAULTS, ...options }
   const tokens = (s) => Math.ceil(s.length / charsPerToken)
-  const sections = allSections.filter(s => !isJunkSection(s))
+  // The junk filter never empties the page: when every section looks like boilerplate (e.g. a JSON body served as a
+  // single section), keep them all so scoring and selection still return text. When some sections survive, unchanged.
+  const kept = allSections.filter(s => !isJunkSection(s))
+  const sections = kept.length ? kept : allSections
   const junk = allSections.length - sections.length
   if (query && sections.length) {
     const level = listLevel(sections, query)
@@ -332,6 +335,21 @@ export function sectionsOfBody(body) {
   return body.content.split(/\n\s*\n/).map(p => p.trim()).filter(Boolean).map(p => ({ heading: '', level: 0, body: p }))
 }
 
+/**
+ * True when the body text is JSON: trimmed content starts with '{' or '[' and parses. The fetch result carries no
+ * content-type (dsh-web WebFetchResult: url, statusCode, body, truncated), so this body check is the only signal.
+ */
+export function isJsonBody(content) {
+  const trimmed = content.trim()
+  if (trimmed[0] !== '{' && trimmed[0] !== '[') return false
+  try {
+    JSON.parse(trimmed)
+    return true
+  } catch {
+    return false
+  }
+}
+
 function argsError(message) {
   const error = new Error(`web_fetch: ${message}`)
   error.name = 'WebFetchArgsError'
@@ -391,6 +409,11 @@ export function apply(ctx, config = {}) {
       const body = result.body
       if (!body || (body.kind !== 'html' && body.kind !== 'text') || typeof body.content !== 'string') {
         throw new Error(`web_fetch: ${url} returned ${body?.kind ?? 'no'} content, not HTML or text`)
+      }
+      // JSON is data, not a page: no sections, no junk filter, no BM25 — return it as-is within the same
+      // max-length cap applied to any body. mode 'raw', nothing omitted.
+      if (isJsonBody(body.content)) {
+        return { url: result.url ?? url, statusCode: result.statusCode ?? 0, text: body.content.slice(0, options.maxSourceChars), mode: 'raw', omitted: 0, total: 1 }
       }
       const content = body.content.slice(0, options.maxSourceChars)
       const focused = focusText(sectionsOfBody({ kind: body.kind, content }), query?.trim() || '', options)

@@ -4,10 +4,12 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
-import { apply, cleanBlocks, focusText, sectionsOf } from '../lib/web-fetch-focus.mjs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { apply, cleanBlocks, focusText, isJunkSection, sectionsOf, sectionsOfBody } from '../lib/web-fetch-focus.mjs'
 
 const PAGES = process.env.PAGES_DIR ?? join(homedir(), 'dsh-compare/focus_fetch/pages')
+const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), 'fixtures')
 const fold = (t) => t.toLowerCase().normalize('NFD').replace(/\p{Mn}/gu, '').replace(/[ \t ]+/g, ' ')
 // the fact may cross a line break but not a period or a heading ('#')
 const FACTS = {
@@ -75,4 +77,38 @@ test('errores claros: url invalida, fallo de red y contenido que no es HTML', as
   await assert.rejects(def.execute({ url: 'https://x.test/' }, {}), /could not fetch https:\/\/x\.test\/: ECONNREFUSED/)
   ctx.web.fetch = async ({ url }) => ({ url, statusCode: 200, body: { kind: 'binary', content: '' } })
   await assert.rejects(def.execute({ url: 'https://x.test/' }, {}), /returned binary content, not HTML or text/)
+})
+
+test('cuerpo JSON (PR de GitHub con tabla markdown): se devuelve tal cual, sin secciones, con y sin query', async () => {
+  const json = readFileSync(join(FIXTURES, 'pr220.json'), 'utf8')
+  let def
+  const ctx = {
+    effect: (fn) => fn(),
+    tools: { register: (d) => { def = d; return () => {} } },
+    web: { fetch: async ({ url }) => ({ url, statusCode: 200, body: { kind: 'text', content: json } }) },
+  }
+  apply(ctx, {})
+  for (const query of [undefined, 'title merged_at']) {
+    const value = await def.execute(query ? { url: 'https://api.github.com/repos/x/y/pulls/220', query } : { url: 'https://api.github.com/repos/x/y/pulls/220' }, {})
+    assert.equal(value.text, json, 'el JSON se devuelve tal cual (está bajo maxSourceChars)')
+    assert.ok(value.text.includes('merged_at'))
+    assert.equal(value.mode, 'raw')
+    assert.equal(value.omitted, 0)
+    assert.equal(value.total, 1)
+    const [block] = def.output.render({}, value)
+    assert.match(block.text, /\[web_fetch\] https:\/\/api\.github\.com\/repos\/x\/y\/pulls\/220 — HTTP 200 — secciones omitidas: 0 de 1$/)
+  }
+})
+
+test('el filtro de basura nunca vacía la página: una sola sección con separadores "a | b | c" se conserva', () => {
+  const body = Array.from({ length: 12 }, () => 'a | b | c | d | e').join(' ')
+  const sections = sectionsOfBody({ kind: 'text', content: body })
+  assert.equal(sections.length, 1)
+  assert.ok(isJunkSection(sections[0]))
+  for (const query of ['', 'a b']) {
+    const { text, omitted, total } = focusText(sections, query)
+    assert.ok(text.includes('a | b | c | d | e'), `texto vacío con query=${JSON.stringify(query)}`)
+    assert.equal(omitted, 0)
+    assert.equal(total, 1)
+  }
 })
