@@ -164,14 +164,16 @@ export function escalationMode(reason) {
 }
 
 /**
- * Expand a leading `~` to $HOME. Absolute paths pass through; relative
- * paths resolve to undefined (unresolvable without a cwd).
+ * Expand a leading `~` to $HOME. Absolute paths are normalized (`.` and `..`
+ * resolve: `/home/x/./../y/../../etc/z` reads as `/etc/z`), so a `..`
+ * segment cannot smuggle a target outside $HOME past the containment
+ * checks; relative paths resolve to undefined (unresolvable without a cwd).
  */
 export function resolvePath(target) {
   if (typeof target !== "string" || target.length === 0) return undefined;
   if (target === "~") return homedir();
   if (target.startsWith("~/")) return path.join(homedir(), target.slice(2));
-  if (target.startsWith("/")) return target;
+  if (target.startsWith("/")) return path.resolve(target);
   return undefined;
 }
 
@@ -203,8 +205,15 @@ export function isSensitivePath(target) {
       if (resolved === prefix || resolved.startsWith(prefix + path.sep)) return true;
     }
   }
-  const base = path.basename(target).toLowerCase();
-  return SENSITIVE_BASENAME_MATCHERS.some((matcher) => matcher.test(base));
+  // The basename matchers run over the raw target and the normalized path:
+  // `.` and `..` segments can hide a sensitive basename from a raw-only
+  // check, and normalization can reveal one.
+  const candidates = [target];
+  if (resolved !== undefined && resolved !== target) candidates.push(resolved);
+  return candidates.some((candidate) => {
+    const base = path.basename(candidate).toLowerCase();
+    return SENSITIVE_BASENAME_MATCHERS.some((matcher) => matcher.test(base));
+  });
 }
 
 /**

@@ -471,6 +471,39 @@ test("unsafe bash escalations are left to the user with their existing rules", a
   }
 });
 
+test("absolute paths are normalized before the inside-$HOME check (.. escape)", async (t) => {
+  // The four cases the dsh-guard port found: an absolute path whose `..`
+  // segments rise above $HOME was compared as a raw string and read as
+  // inside $HOME. The real findings used /home/jkzero; the suite runs under
+  // a temporary $HOME, so the same shapes appear with the temp home in
+  // place of /home/jkzero (they escape the temp home the same way).
+  const home = withTempHome(t);
+  const leaf = path.basename(home);
+  const escapeCases = [
+    ["bash", { command: `echo x > ${home}/../../etc/cron.d/x` }],
+    ["bash", { command: `cp a.txt ${home}/./../${leaf}/../../etc/x` }],
+    ["write", { file_path: `${home}/../../etc/x`, content: "x" }],
+  ];
+  for (const [index, [tool, args]] of escapeCases.entries()) {
+    const decision = await decideRequest(request(tool, {
+      callId: `dotdot-escape-${index}`,
+      reason: escalation("danger-full-access"),
+      args,
+    }));
+    assert.equal(decision.outcome, "no-decision", JSON.stringify(args));
+    assert.equal(decision.rule, "defer.escalation-outside-home", JSON.stringify(args));
+  }
+  // Control: a `..` that stays inside $HOME does not change the verdict.
+  // The raw string keeps the `..` — path.join would normalize it away.
+  const control = await decideRequest(request("write", {
+    callId: "dotdot-control",
+    reason: escalation("danger-full-access"),
+    args: { file_path: `${home}/dsh-scratch/../dsh-scratch/x.txt`, content: "x" },
+  }));
+  assert.equal(control.outcome, "allowed-once");
+  assert.equal(control.rule, "allow.escalation-inside-home");
+});
+
 // --- bash escalations: relative tokens, cd bases and the session cwd --------
 
 test("relative tokens resolve against a cd target inside $HOME", async (t) => {
