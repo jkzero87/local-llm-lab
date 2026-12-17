@@ -2,7 +2,7 @@
 
 MCP server (stdio) that lets Claude in the Claude desktop app hand one task at a time to the local agent (dsh headless + Qwen4 35B-A3B NVFP4 on Basalt :8094) and verify the result.
 
-Tools: `stack_status`, `task_start(repo, prompt, available_min, effort, wait_s)`, `task_resume(task_id, prompt, grant_dirs, available_min, effort, wait_s)`, `task_status(task_id)`, `task_report(task_id)`, `task_wait(task_id)`, `task_final(task_id)`, `task_stop(task_id)`, `check(repo, command)`.
+Tools: `stack_status`, `task_start(repo, prompt, available_min, effort, wait_s, grant_dirs)`, `task_resume(task_id, prompt, grant_dirs, available_min, effort, wait_s)`, `task_status(task_id)`, `task_report(task_id)`, `task_wait(task_id)`, `task_final(task_id)`, `task_stop(task_id)`, `check(repo, command)`.
 
 ## How dsh runs
 
@@ -23,7 +23,9 @@ Tools: `stack_status`, `task_start(repo, prompt, available_min, effort, wait_s)`
 
 ## Permission relay
 
-Headless tasks run with `--approval-policy never`: there is no live approval channel, so a task that needs to write outside the repo just fails. `permission_denials` (in the `task_status`, `task_wait` and `task_final` payloads) scans the transcript for sandbox denials (`Permission denied`, `EACCES`, `EPERM`, `Operation not permitted`, `Read-only file system`, `[sandbox: file access denied`) and lists the denied paths, so Claude can see the wall.
+Headless tasks run with `--approval-policy never`: there is no live approval channel, so a task that needs to write outside the repo just fails. `permission_denials` lists the denied paths, so Claude can see the wall.
+- Only calls that FAILED are read (2026-12-17; before, any text a tool returned was scanned, so reading a source file that mentions `EACCES` produced dozens of false denials): the dsh sandbox marker `[sandbox: ...]`; a non-bash tool's error text; a bash call that exited non-zero; or, for a bash call that exited 0 (failing command before a pipe), only lines that END with `Permission denied`, `Operation not permitted` or `Read-only file system`. Paths come only from those lines, plus the `file_path` input of a denied file tool.
+- `task_status` and `task_wait` carry the first 3 denials (no command, error clipped) and `permission_denials_total`; `task_final` and `task_report` carry all of them.
 - Denied paths include RELATIVE ones (e.g. `'.git/FETCH_HEAD'` from a `git -C` fetch): they are resolved against the directory the command ran in — the `git -C <dir>` dir, a leading `cd <dir> &&`/`;`, or the task's repo — with `~` expanded; a denial whose path cannot be extracted at all is still reported with `path: null`, never dropped.
 - Every entry carries a `suggested_grant`: the `git -C`/`cd` dir for paths resolved from one, otherwise the nearest existing parent directory of the denied path — that is the directory to pass to `task_resume` as a grant.
 - A call whose ONLY denial lines contain one of `[grants].benign` (config.toml) is not reported: noise like bwrap's `unable to get credential storage lock` is not a wall the task needs a grant for, while real denials in the same transcript are. Each entry's `error` is the denial line(s) with one line of context before and after, clipped to 300 chars.
@@ -31,6 +33,7 @@ Headless tasks run with `--approval-policy never`: there is no live approval cha
 To get past it, Juan approves extra writable directories in the Claude chat, and Claude calls `task_resume(task_id, prompt, grant_dirs)`: the finished task is restarted under a new `task_id` in the same repo with `--session-id <old session>` (same dsh session, old transcript kept) and one `--add-dir <dir>` per grant, inserted before the final `-` of the dsh argv. The new task's meta records `resumed_from` and `grants`.
 
 - Grants are per invocation: dsh applies `--add-dir` to one invocation only, so every resume must repeat the grants it needs.
+- `task_start` takes `grant_dirs` too, so a task that is known to need a directory gets it from the start (same validation). `[grants.per_repo]` in `config.toml` lists default grants per repo (now `~/dsh-rs` -> `~/.cargo`, `~/.rustup`), added to every start and resume in that repo, never to a read-only repo.
 - `validate_grants` refuses a grant that is not absolute or `~`, does not resolve to an existing directory, is not inside `$HOME`, is `$HOME` itself, or covers or sits inside a `[grants].deny` entry: `~`, `~/.ssh`, `~/.gnupg`, `~/.config/Claude`, `~/.config/claude-desktop`, `~/.dsh`, `~/.local/share/keyrings`, `/`.
 - Flow: the task hits the wall -> `task_status` shows the denied paths -> Juan approves the directory in the chat -> Claude calls `task_resume` with that directory as a grant -> the resumed task writes there.
 
@@ -38,6 +41,8 @@ To get past it, Juan approves extra writable directories in the Claude chat, and
 
 - Each task writes `runs/<task_id>/` (prompt.txt, transcript.jsonl, stderr.txt, report.txt, meta.json). The report's git part opens with `branch at start: X, branch at end: Y`, then lists `## Commits made during the task` (git log of `<start HEAD>..HEAD` on the branch current at the end; when HEAD moved to another branch, commits reachable from the final HEAD created since the task started), `## Files changed by those commits`, and `## Uncommitted changes at the end` (`git status --short`, `git diff --stat HEAD` and the full `git diff HEAD`, capped).
 - `meta.json` stores `deadline_ts` (start + `task_timeout_min`). Every server instance enforces it on startup and on every status or report call: it kills the process group and marks the task failed.
+- max-tokens recovery: a task whose final reason is `max-tokens` (the model ran out of output tokens mid-response, typically while drafting a big file) is resumed automatically in the same session with a "continue in small steps" message, up to `auto_continue_max` times per chain (default 2, 0 disables) — the pattern Qwen Code uses for truncated responses. The old meta gets `continued_as`, the new one `continued_from` and `auto_continue_count`; `task_status`, `task_wait`, `task_final` and `task_stop` on the old id follow the chain to the newest task. Until the continuation starts, the old task reads as `running`, so no caller sees a false `failed`.
+- `task_status`/`task_final` carry `final_reason` (`completed`, `max-tokens`, ...). `task_wait` returns the `task_final` payload as soon as the task is finished (no second call), and while it runs it carries a `poll_hint`: call it again right away instead of ending the turn "waiting" (the failure mode the MCP Tasks proposal, SEP-1686, describes for agents that poll).
 - `wait_s > 0` on `task_start`/`task_resume`: after starting, block like `task_wait` up to `min(wait_s, 110)` s; if the task finished in that time the `task_final` payload is returned instead of the start payload.
 - When tablero's p75 estimate for similar past tasks exceeds the time budget (`available_min`, capped at `task_timeout_min`), the task still starts and the result carries a `warning` with the estimate; `force` is accepted but no longer changes anything.
 - `check` runs without a shell; see `checker.py` for the allowlist and the secret-file exclusions. `rg` comes from the venv's `ripgrep` wheel.

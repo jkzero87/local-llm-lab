@@ -63,6 +63,17 @@ JOURNAL_DEFAULT = Path.home() / "local-llm-lab" / "notes" / "manos-log.md"
 JOURNAL_HEADER = "# manos task log — one entry per finished task, written by manos, no model.\n\n"
 
 
+# Sent by manos itself when a task ends with final reason max-tokens (the model ran out of
+# output tokens mid-response). Same pattern as Qwen Code's truncation recovery: keep the
+# session, inject a continuation message, a bounded number of times.
+AUTO_CONTINUE_PROMPT = (
+    "Your last response hit the output-token limit (max-tokens) before it finished. "
+    "Continue the same task from your todo list. Work in small steps: one file write of at most "
+    "~80 lines or one command per response; do not draft whole files in your reasoning first."
+)
+AUTO_CONTINUE_DEFAULT = 2
+
+
 class TaskError(ValueError):
     """A task request that manos refuses."""
 
@@ -259,63 +270,112 @@ def _relative_paths(text: str) -> list[str]:
     return found
 
 
+# A bash result's exit code, as dsh appends it: "[exit code: N]".
+EXIT_CODE_RE = re.compile(r"\[exit code: (-?\d+)\]")
+# dsh's own sandbox marker: present only when dsh's file sandbox refused the access.
+SANDBOX_MARKER = "[sandbox:"
+# A system error line ends with the errno text (e.g. "touch: x: Permission denied").
+# Used for bash calls that exited 0 (the failing command sat before a pipe).
+SYSTEM_ERROR_LINE_RE = re.compile(r"(Permission denied|Operation not permitted|Read-only file system)\s*$")
+# File tools whose own input names the target path.
+PATH_INPUT_KEYS = ("file_path", "path", "filePath")
+
+
+def _call_texts(call: dict) -> tuple[str, str]:
+    """(error text, result text) of a call, each JSON-dumped when not a string."""
+    def text(value) -> str:
+        if value is None:
+            return ""
+        return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return text(call.get("error")), text(call.get("result"))
+
+
+def _denial_lines(call: dict) -> tuple[list[str], list[int]] | None:
+    """The lines of a call that show a REAL access denial, or None when the call was not denied.
+
+    Content a tool merely returned (a file read, grep output, a JSON dump that quotes
+    "EACCES") is never a denial: only a call that failed counts.
+    - The dsh sandbox marker "[sandbox: ...]" in the error or result: always a denial.
+    - Any non-bash tool: only its error text (status not "completed" or an error object).
+    - bash: only when it exited non-zero, or (exit 0, a failing command before a pipe)
+      on lines that END with a system error string.
+    """
+    error_text, result_text = _call_texts(call)
+    signature = lambda line: any(sig in line for sig in DENIAL_SIGNATURES)  # noqa: E731
+    if SANDBOX_MARKER in error_text or SANDBOX_MARKER in result_text:
+        lines = (error_text + "\n" + result_text).splitlines()
+        hits = [i for i, line in enumerate(lines) if SANDBOX_MARKER in line or signature(line)]
+        return lines, hits
+    failed = call.get("status") not in (None, "completed") or bool(call.get("error"))
+    if call.get("tool") != "bash":
+        if not failed:
+            return None
+        lines = error_text.splitlines()
+        hits = [i for i, line in enumerate(lines) if signature(line)]
+        return (lines, hits) if hits else None
+    codes = [int(code) for code in EXIT_CODE_RE.findall(result_text)]
+    exited_nonzero = failed or (bool(codes) and codes[-1] != 0)
+    lines = (error_text + "\n" + result_text).splitlines() if error_text else result_text.splitlines()
+    test = signature if exited_nonzero else SYSTEM_ERROR_LINE_RE.search
+    hits = [i for i, line in enumerate(lines) if test(line)]
+    return (lines, hits) if hits else None
+
+
 def permission_denials(info: dict, repo_dir: str | None = None, benign: Sequence[str] = ()) -> list[dict]:
     """Sandbox permission denials in a parsed transcript, de-duplicated by (path, suggested_grant).
 
-    Scans every tool call's error and result text for DENIAL_SIGNATURES and
-    extracts the paths the denial mentions, so a denial is never dropped:
+    Only calls that FAILED are read (see _denial_lines): text a tool merely returned,
+    such as a source file that mentions EACCES, is never reported. Paths come only
+    from the denial lines themselves, plus the input file_path of a file tool:
 
     - absolute (/home/...) and ~ paths, ~ expanded with the real HOME;
-    - RELATIVE paths (e.g. '.git/FETCH_HEAD'), resolved against the directory
+    - RELATIVE quoted paths (e.g. '.git/FETCH_HEAD'), resolved against the directory
       the command ran in: the dir after "git -C <dir>", then a leading
       "cd <dir> &&"/";" in the call input, otherwise repo_dir.
 
-    A call whose ONLY signature-matching lines contain one of the `benign`
-    strings (config.toml [grants].benign) is skipped: noise like the
-    credential-storage lock is not a wall the task needs a grant for.
+    A call whose ONLY denial lines contain one of the `benign` strings
+    (config.toml [grants].benign) is skipped: noise like the credential-storage
+    lock is not a wall the task needs a grant for.
 
     Each entry is {"tool", "path", "suggested_grant", "command", "error"}:
     suggested_grant is the "git -C"/"cd" dir for paths resolved from one,
     otherwise the nearest existing parent directory of the path; command is
-    the call's bash input clipped to 200 chars; error is the signature
-    line(s) with one line of context before and after, clipped to 300 chars
-    (not the start of the whole output). A call that matches a signature but
-    yields no path at all still gets one entry with path and suggested_grant
-    None.
+    the call's input clipped to 200 chars; error is the denial line(s) with one
+    line of context before and after, clipped to 300 chars. A denied call that yields no path at all still gets one entry
+    with path and suggested_grant None.
     """
     seen: set[tuple[str | None, str | None]] = set()
     denials: list[dict] = []
     for call in info.get("calls", []):
-        texts = []
-        error = call.get("error")
-        if error is not None:
-            texts.append(error if isinstance(error, str) else json.dumps(error, ensure_ascii=False))
-        result = call.get("result")
-        if result is not None:
-            texts.append(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False))
-        combined = "\n".join(texts)
-        lines = combined.splitlines()
-        sig_lines = [i for i, line in enumerate(lines)
-                     if any(signature in line for signature in DENIAL_SIGNATURES)]
-        if not sig_lines:
+        denied = _denial_lines(call)
+        if not denied:
             continue
-        if benign and all(any(entry in lines[i] for entry in benign) for i in sig_lines):
+        lines, hits = denied
+        if benign and all(any(entry in lines[i] for entry in benign) for i in hits):
             continue
-        context: set[int] = set()
-        for i in sig_lines:
-            context.update((i - 1, i, i + 1))
-        snippet = _clip("\n".join(lines[i] for i in sorted(context) if 0 <= i < len(lines)), 300)
+        denial_text = "\n".join(lines[i] for i in hits)
+        context = sorted({j for i in hits for j in (i - 1, i, i + 1) if 0 <= j < len(lines)})
+        snippet = _clip("\n".join(lines[j] for j in context), 300)
         raw_command = _bash_command(call)
         command = _clip(raw_command, 200)
-        work_dir, from_command = _command_dir(raw_command, repo_dir)
+        work_dir, from_command = _command_dir(raw_command, repo_dir) if call.get("tool") == "bash" else (repo_dir, False)
         found: list[tuple[str | None, str | None]] = []
-        for match in GRANT_PATH_RE.finditer(combined):
+        args = call.get("input")
+        if call.get("tool") != "bash" and isinstance(args, dict):
+            for key in PATH_INPUT_KEYS:
+                value = args.get(key)
+                if isinstance(value, str) and value:
+                    path = os.path.expanduser(value)
+                    if not os.path.isabs(path) and work_dir:
+                        path = os.path.join(work_dir, path)
+                    found.append((path, _nearest_existing_parent(path)))
+                    break
+        for match in GRANT_PATH_RE.finditer(denial_text):
             path = os.path.expanduser(match.group(0).rstrip(".,;:"))
-            if not path:
-                continue
-            found.append((path, _nearest_existing_parent(path)))
+            if path:
+                found.append((path, _nearest_existing_parent(path)))
         if work_dir:
-            for token in _relative_paths(combined):
+            for token in _relative_paths(denial_text):
                 path = os.path.join(work_dir, token)
                 grant = work_dir if from_command else _nearest_existing_parent(path)
                 found.append((path, grant))
@@ -328,6 +388,14 @@ def permission_denials(info: dict, repo_dir: str | None = None, benign: Sequence
             denials.append({"tool": call.get("tool"), "path": path, "suggested_grant": grant,
                             "command": command, "error": snippet})
     return denials
+
+
+def compact_denials(denials: list[dict], keep: int = 3) -> dict:
+    """Short form for status and wait views: the count and the first `keep` entries,
+    without the command and with the error clipped; task_final and task_report keep all."""
+    short = [{"tool": d["tool"], "path": d["path"], "suggested_grant": d["suggested_grant"],
+              "error": _clip(d["error"], 120)} for d in denials[:keep]]
+    return {"permission_denials": short, "permission_denials_total": len(denials)}
 
 
 def call_line(index: int, call: dict) -> str:
@@ -521,6 +589,15 @@ class TaskManager:
         deny = (self.config.get("grants") or {}).get("deny") or DEFAULT_GRANT_DENY
         return [Path(os.path.expanduser(entry)).resolve() for entry in deny]
 
+    def repo_grants(self, repo_path: Path) -> list[str]:
+        """[grants.per_repo] defaults for a repo: dirs every task in that repo may write
+        (e.g. ~/.cargo and ~/.rustup for a Rust repo). Keys are repo paths (~ allowed)."""
+        per_repo = (self.config.get("grants") or {}).get("per_repo") or {}
+        for key, dirs in per_repo.items():
+            if Path(os.path.expanduser(key)).resolve() == repo_path:
+                return [str(d) for d in dirs]
+        return []
+
     def validate_grants(self, dirs: list[str]) -> list[Path]:
         """Resolve the grant dirs of a task_resume, or raise TaskError with the reason.
 
@@ -561,8 +638,20 @@ class TaskManager:
             command[command.index("--permission-mode") + 1] = dsh.get("read_only_permission_mode", "read-only")
         return [*dsh.get("wrapper", []), *command]
 
-    def start(self, repo: str, prompt: str, effort: str | None = None) -> dict:
-        return self._start(repo, prompt, effort=effort)
+    def start(self, repo: str, prompt: str, effort: str | None = None, grant_dirs: list[str] | None = None) -> dict:
+        """Start a task. grant_dirs (approved by Juan in the chat) plus the repo's
+        [grants.per_repo] defaults become --add-dir options for this invocation."""
+        try:
+            repo_path = resolve_repo(repo, [*self.config["allowed_repos"], *self.config.get("read_only_repos", [])])
+        except CheckRejected as error:
+            raise TaskError(str(error)) from error
+        wanted = [*(grant_dirs or []), *([] if repo_path in self._read_only_paths() else self.repo_grants(repo_path))]
+        grants = self.validate_grants(list(dict.fromkeys(wanted)))
+        extra_argv: list[str] = []
+        for grant in grants:
+            extra_argv += ["--add-dir", str(grant)]
+        return self._start(repo, prompt, extra_argv=extra_argv or None,
+                           grants=[str(g) for g in grants] if grants else None, effort=effort)
 
     def _start(self, repo: str, prompt: str, extra_argv: list[str] | None = None,
                resumed_from: str | None = None, grants: list[str] | None = None,
@@ -658,6 +747,8 @@ class TaskManager:
             if resumed_from is not None:
                 meta["resumed_from"] = resumed_from
                 meta["grants"] = grants or []
+            elif grants:
+                meta["grants"] = grants
             if effort is not None:
                 meta["effort"] = effort
             deadline_ts = meta["start_ts"] + float(self.config["task_timeout_min"]) * 60
@@ -679,7 +770,8 @@ class TaskManager:
         result = {"task_id": task_id, "repo": str(repo_path), "read_only": read_only, "status": "running", "pid": proc.pid}
         if resumed_from is not None:
             result["resumed_from"] = resumed_from
-            result["grants"] = grants or []
+        if grants:
+            result["grants"] = grants
         return result
 
     def resume(self, task_id: str, prompt: str, grant_dirs: list[str], effort: str | None = None) -> dict:
@@ -696,7 +788,9 @@ class TaskManager:
         session_id = meta.get("session_id") or parse_transcript(self.runs / task_id / "transcript.jsonl")["session_id"]
         if not session_id:
             raise TaskError(f"task {task_id} has no session_id; it cannot be resumed")
-        grants = self.validate_grants(grant_dirs)
+        repo_path = Path(meta["repo"])
+        defaults = [] if meta.get("read_only") else self.repo_grants(repo_path)
+        grants = self.validate_grants(list(dict.fromkeys([*grant_dirs, *defaults])))
         extra_argv = ["--session-id", str(session_id)]
         for grant in grants:
             extra_argv += ["--add-dir", str(grant)]
@@ -709,6 +803,7 @@ class TaskManager:
         except subprocess.TimeoutExpired:
             self._refresh(task_id)
             proc.wait()
+        info_reason = None
         with self.lock:
             meta = self._read_meta(task_id)
             info = parse_transcript(self.runs / task_id / "transcript.jsonl")
@@ -726,8 +821,64 @@ class TaskManager:
                 meta["status"] = "done"
             else:
                 meta["status"] = "failed"
+            info_reason = (info["final_reason"] or {}).get("kind")
+            if meta["status"] == "failed" and info_reason == "max-tokens" and self._may_continue(meta):
+                # Set before the task is settled, so no reader sees "failed" in between.
+                meta["auto_continue_pending"] = True
             self.procs.pop(task_id, None)
             self._finish(task_id, meta)
+        if meta.get("auto_continue_pending"):
+            self._auto_continue(task_id)
+
+    def _may_continue(self, meta: dict) -> bool:
+        limit = int(self.config.get("auto_continue_max", AUTO_CONTINUE_DEFAULT))
+        return int(meta.get("auto_continue_count", 0)) < limit and not meta.get("continued_as")
+
+    def _auto_continue(self, task_id: str) -> str | None:
+        """A task that ended with max-tokens is resumed in the same session with
+        AUTO_CONTINUE_PROMPT, up to `auto_continue_max` times per chain (config, default 2,
+        0 disables). The old meta gets continued_as, the new one continued_from and the
+        chain count; status/final/wait/stop on the old id follow the chain. Never raises."""
+        try:
+            meta = self._read_meta(task_id)
+            count = int(meta.get("auto_continue_count", 0))
+            if not self._may_continue(meta):
+                return None
+            new = self.resume(task_id, AUTO_CONTINUE_PROMPT, list(meta.get("grants") or []), effort=meta.get("effort"))
+            new_id = new["task_id"]
+            with self.lock:
+                old = self._read_meta(task_id)
+                old["continued_as"] = new_id
+                old.pop("auto_continue_pending", None)
+                old["note"] = (old.get("note", "") + f" max-tokens: manos resumed it as {new_id}").strip()
+                self._write_meta(task_id, old)
+                fresh = self._read_meta(new_id)
+                fresh["continued_from"] = task_id
+                fresh["auto_continue_count"] = count + 1
+                self._write_meta(new_id, fresh)
+            return new_id
+        except Exception as error:  # a failed auto-continue leaves the task failed, as before
+            print(f"manos: auto-continue of {task_id} failed: {error}", file=sys.stderr)
+            try:
+                with self.lock:
+                    old = self._read_meta(task_id)
+                    old.pop("auto_continue_pending", None)
+                    old["note"] = (old.get("note", "") + f" auto-continue failed: {error}").strip()
+                    self._write_meta(task_id, old)
+            except Exception:
+                pass
+            return None
+
+    def latest(self, task_id: str) -> str:
+        """Follow continued_as links (auto-continue) to the newest task of the chain."""
+        seen = set()
+        while task_id not in seen:
+            seen.add(task_id)
+            nxt = self._read_meta(task_id).get("continued_as")
+            if not nxt:
+                return task_id
+            task_id = nxt
+        return task_id
 
     def _finish(self, task_id: str, meta: dict) -> None:
         info = parse_transcript(self.runs / task_id / "transcript.jsonl")
@@ -775,6 +926,7 @@ class TaskManager:
                 time.sleep(0.1)
 
     def stop(self, task_id: str) -> dict:
+        task_id = self.latest(task_id)
         with self.lock:
             meta = self._refresh(task_id)
             if meta["status"] != "running":
@@ -801,7 +953,9 @@ class TaskManager:
         grants = self.config.get("grants") or {}
         return [str(entry) for entry in grants.get("benign") or []]
 
-    def status(self, task_id: str) -> dict:
+    def status(self, task_id: str, full_denials: bool = False) -> dict:
+        asked = task_id
+        task_id = self.latest(task_id)
         meta = self._refresh(task_id)
         info = parse_transcript(self.runs / task_id / "transcript.jsonl")
         with self.lock:
@@ -814,13 +968,20 @@ class TaskManager:
             "task_id": task_id,
             "repo": meta["repo"],
             "read_only": bool(meta.get("read_only")),
-            "status": "running" if meta["status"] == "stopping" else meta["status"],
+            "status": "running" if meta["status"] == "stopping" or meta.get("auto_continue_pending") else meta["status"],
             "elapsed_s": round(end - meta["start_ts"], 1),
             "tool_calls": len(info["calls"]),
             "last_tool": info["calls"][-1]["tool"] if info["calls"] else None,
             "session_id": info["session_id"],
-            "permission_denials": permission_denials(info, repo_dir=meta["repo"], benign=self._benign()),
+            "final_reason": (info["final_reason"] or {}).get("kind"),
         }
+        denials = permission_denials(info, repo_dir=meta["repo"], benign=self._benign())
+        result.update({"permission_denials": denials} if full_denials else compact_denials(denials))
+        if asked != task_id:
+            result["continued_from"] = asked
+            result["note_chain"] = f"{asked} ended with max-tokens; manos resumed it automatically"
+        if meta.get("grants"):
+            result["grants"] = meta["grants"]
         if meta.get("note"):
             result["note"] = meta["note"]
         if meta["status"] == "failed":
@@ -833,6 +994,7 @@ class TaskManager:
         """Final assistant message (up to 6000 chars: first 1500 + last 4500 when
         longer, the omitted middle marked), commits made during the task and
         uncommitted tracked changes."""
+        task_id = self.latest(task_id)
         st = self.status(task_id)
         meta = self._read_meta(task_id)
         info = parse_transcript(self.runs / task_id / "transcript.jsonl")
@@ -857,6 +1019,8 @@ class TaskManager:
             "status": st["status"],
             "elapsed_s": st["elapsed_s"],
             "tool_calls": st["tool_calls"],
+            "final_reason": st.get("final_reason"),
+            "session_id": st.get("session_id"),
             "final_text": final_text,
             "permission_denials": permission_denials(info, repo_dir=meta["repo"], benign=self._benign()),
             "commits": commits,

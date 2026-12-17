@@ -135,7 +135,7 @@ def stack_status() -> dict:
 
 @mcp.tool()
 def task_start(repo: str, prompt: str, available_min: float | None = None, force: bool = False,
-               effort: str | None = None, wait_s: float = 0) -> dict:
+               effort: str | None = None, wait_s: float = 0, grant_dirs: list[str] = []) -> dict:
     """Start one dsh agent task in an allowed repo and return its task_id at once.
 
     repo: absolute path, ~ path, or bare name of a repo in allowed_repos or read_only_repos.
@@ -151,6 +151,11 @@ def task_start(repo: str, prompt: str, available_min: float | None = None, force
     with the value replaced, for this task only.
     wait_s: when > 0, block after starting like task_wait up to min(wait_s, 110) s; if the
     task finished in that time the task_final payload is returned instead of the start payload.
+    grant_dirs: extra writable directories for this task (dsh --add-dir), approved by Juan in the
+    chat; same rules as task_resume. The repo's [grants.per_repo] defaults in config.toml are
+    always added (e.g. ~/.cargo and ~/.rustup for a Rust repo).
+    A task that ends with final reason max-tokens is resumed automatically in the same session
+    (up to auto_continue_max times); status, wait, final and stop on the old task_id follow it.
     """
     reload_config()
     estimate = warning = None
@@ -168,7 +173,7 @@ def task_start(repo: str, prompt: str, available_min: float | None = None, force
             estimate = estimate_for(tablero["url"], repo_path.name, read_only, prompt_steps(prompt), available_s)
             warning = fit_warning(estimate, available_s)
     try:
-        result = TASKS.start(repo, prompt, effort=effort)
+        result = TASKS.start(repo, prompt, effort=effort, grant_dirs=list(grant_dirs))
     except TaskError as error:
         return _warn({"error": str(error), **_repos()})
     if estimate is not None:
@@ -240,17 +245,18 @@ def _wait(task_id: str, timeout_s: float, delta: float = 1.0) -> dict:
     """The task_wait wait loop, reusable: block up to timeout_s on the tablero wait view,
     or poll the task status when tablero is not configured or unreachable. Returns the view
     dict (status, pct, eta_s, ..., reason, source); {"error": ...} when the task is unknown."""
+    try:
+        task_id = TASKS.latest(task_id)
+    except TaskError as error:
+        return {"error": str(error)}
     url = (CONFIG.get("tablero") or {}).get("url")
     if url:
         view = wait_view(url, task_id, timeout_s, delta)
         if view is not None:
             keys = ("status", "pct", "eta_s", "eta_range", "elapsed_s", "tool_calls", "step", "steps_total", "overrun", "reason")
-            denials = view.get("permission_denials")
-            if denials is None:
-                # Tablero's wait view may not carry it: read it from the task itself.
-                denials = TASKS.status(task_id).get("permission_denials", [])
-            return {"task_id": task_id, **{k: view.get(k) for k in keys},
-                    "permission_denials": denials or [], "source": "tablero"}
+            st = TASKS.status(task_id)
+            short = {k: st[k] for k in ("permission_denials", "permission_denials_total", "final_reason") if k in st}
+            return {"task_id": task_id, **{k: view.get(k) for k in keys}, **short, "source": "tablero"}
     deadline = time.time() + timeout_s
     while True:
         try:
@@ -289,12 +295,26 @@ def task_wait(task_id: str, timeout_s: float = 120, delta: float = 1.0) -> dict:
 
     delta: also return early when progress advances this much (0-1); default 1.0 = only on status change or timeout.
 
-    Returns status, pct (0-1), eta_s, eta_range, elapsed_s, tool_calls, step, steps_total, overrun, reason
-    and source ("tablero", or "manos" when tablero is unreachable). Use it instead of polling task_status.
+    Returns status, pct (0-1), eta_s, eta_range, elapsed_s, tool_calls, step, steps_total, overrun, reason,
+    final_reason, permission_denials (first 3) with permission_denials_total, and source ("tablero", or
+    "manos" when tablero is unreachable). When the task has finished, the task_final payload is returned
+    instead. A max-tokens task resumed automatically is followed to its newest task_id.
+    Use it instead of polling task_status.
     """
     reload_config()
     timeout_s = max(1.0, min(float(timeout_s), 120.0))
-    return _warn(_wait(task_id, timeout_s, delta))
+    view = _wait(task_id, timeout_s, delta)
+    if "error" not in view and view.get("status") not in (None, "running"):
+        # Finished: hand back the task_final payload at once, so no second call is needed.
+        try:
+            return _warn({**view, **TASKS.final(view.get("task_id") or task_id)})
+        except TaskError:
+            pass
+    if "error" not in view:
+        # Hint for the caller: call task_wait again right away (it blocks up to 120 s);
+        # do not end the turn "waiting" without calling it.
+        view["poll_hint"] = "call task_wait again now; it blocks until the task changes or 120 s pass"
+    return _warn(view)
 
 
 @mcp.tool()

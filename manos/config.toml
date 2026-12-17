@@ -20,6 +20,10 @@ report_cap_chars = 12000
 task_timeout_min = 60
 check_output_cap_chars = 8000
 check_timeout_s = 30
+# A task that ends with final reason max-tokens (the model ran out of output tokens mid-response)
+# is resumed automatically in the same session with a "continue in small steps" message, at most
+# this many times per chain (0 disables). Same recovery pattern as Qwen Code's truncation handling.
+auto_continue_max = 2
 
 # dsh headless command, run from a git worktree pinned at the commit the installed
 # desktop app (0.2.2-rc.5 port) was built from: 42e00a3b652825931abdfc534dffc709f8194ed5.
@@ -76,6 +80,11 @@ deny = [
 # these strings is not reported in permission_denials (e.g. the credential-storage lock
 # bwrap prints even when nothing the task needed was denied).
 benign = ["unable to get credential storage lock"]
+
+# Default grants per repo: added to every task_start and task_resume in that repo, so a task
+# does not have to be stopped and resumed just to get them. Approved by Juan (2026-12-17).
+[grants.per_repo]
+"/home/jkzero/dsh-rs" = ["~/.cargo", "~/.rustup"]
 
 # tablero: progress monitor on 127.0.0.1 only. manos posts start/progress/end events;
 # if the service is down the posts fail silently and tasks run as usual.

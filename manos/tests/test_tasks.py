@@ -892,3 +892,173 @@ def test_journal_timing_unavailable_when_the_session_log_is_missing(setup, tmp_p
     text = _wait_for_journal_timing(tmp_path / "journal.md")
     assert "- timing: unavailable" in text
     assert "journal timing" in capsys.readouterr().err  # the reason went to stderr
+
+
+# --- 2026-12-17: denials must come from calls that FAILED, not from content a tool returned ---
+
+def test_read_of_source_that_mentions_eacces_is_not_a_denial(tmp_path):
+    # Real false positive: reading spawn-runner.ts (it contains EACCES) was reported as ~30 denials.
+    info = _fake_transcript(tmp_path, [
+        {"type": "session", "sessionId": "session-fp1"},
+        {"type": "tool_call", "callId": "r1", "tool": "read",
+         "input": {"file_path": "/home/jkzero/deepseek-harness/packages/subprocess/subprocess-local/src/spawn-runner.ts"}},
+        {"type": "tool_result", "callId": "r1", "status": "completed", "error": None,
+         "result": "70\tconst NODE_SPAWN_DETAIL_CODES = new Set(['EACCES', 'ENOENT'])\n"
+                   "164\t      if (code === 'EACCES') { /home/jkzero/x/y.ts }"},
+    ])
+    assert permission_denials(info) == []
+
+
+def test_bash_exit_zero_printing_eacces_json_is_not_a_denial(tmp_path):
+    # Real false positive: node -e printing oracle.json, which quotes "spawn probe EACCES".
+    info = _fake_transcript(tmp_path, [
+        {"type": "session", "sessionId": "session-fp2"},
+        {"type": "tool_call", "callId": "b1", "tool": "bash",
+         "input": {"command": "cd /home/jkzero/dsh-rs && node -e 'print oracle'"}},
+        {"type": "tool_result", "callId": "b1", "status": "completed", "error": None,
+         "result": '=== eacces-only exit=127 consumed=true\n'
+                   'startupErrorRaw: "{\\"message\\":\\"spawn probe EACCES\\",\\"path\\":\\"/home/jkzero/dsh-rs/probe\\"}"\n'
+                   '[exit code: 0]'},
+    ])
+    assert permission_denials(info) == []
+
+
+def test_bash_exit_zero_with_real_error_line_before_a_pipe_is_a_denial(tmp_path):
+    target = tmp_path / "out" / "f.txt"
+    (tmp_path / "out").mkdir()
+    info = _fake_transcript(tmp_path, [
+        {"type": "session", "sessionId": "session-pipe"},
+        {"type": "tool_call", "callId": "b1", "tool": "bash", "input": {"command": f"touch {target} 2>&1 | tail -1"}},
+        {"type": "tool_result", "callId": "b1", "status": "completed", "error": None,
+         "result": f"touch: cannot touch '{target}': Permission denied\n[exit code: 0]"},
+    ])
+    denials = permission_denials(info)
+    assert len(denials) == 1 and denials[0]["path"] == str(target)
+
+
+def test_edit_denied_by_sandbox_takes_the_path_from_its_input(tmp_path):
+    # Real shape: edit outside the workspace -> FS_SANDBOX_DENIED with no path in the text.
+    target_dir = tmp_path / "plugin" / "lib"
+    target_dir.mkdir(parents=True)
+    target = target_dir / "wasm-judge.js"
+    info = _fake_transcript(tmp_path, [
+        {"type": "session", "sessionId": "session-edit"},
+        {"type": "tool_call", "callId": "e1", "tool": "edit",
+         "input": {"file_path": str(target), "old_string": "a", "new_string": "b"}},
+        {"type": "tool_result", "callId": "e1", "status": "error",
+         "error": "{\"name\": \"FsError\", \"code\": \"FS_SANDBOX_DENIED\"}\nError: [sandbox: file access denied under workspace-write mode]",
+         "result": None},
+    ])
+    denials = permission_denials(info)
+    assert len(denials) == 1
+    assert denials[0]["path"] == str(target)
+    assert denials[0]["suggested_grant"] == str(target_dir)
+
+
+def test_compact_denials_keeps_count_and_first_three():
+    from tasks import compact_denials
+    full = [{"tool": "bash", "path": f"/p{i}", "suggested_grant": "/", "command": "c" * 300, "error": "e" * 400}
+            for i in range(7)]
+    short = compact_denials(full)
+    assert short["permission_denials_total"] == 7
+    assert len(short["permission_denials"]) == 3
+    assert "command" not in short["permission_denials"][0]
+    assert len(short["permission_denials"][0]["error"]) < 160
+
+
+# --- 2026-12-17: grants at start, per-repo default grants, auto-continue on max-tokens ---
+
+def test_start_with_grant_dirs_and_per_repo_defaults(setup, tmp_path, monkeypatch):
+    manager, repo = setup
+    fake_home = tmp_path / "fakehome"
+    (fake_home / ".cargo").mkdir(parents=True)
+    (fake_home / "extra").mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    manager.config["dsh"]["command"] = [sys.executable, str(tmp_path / "fake_dsh.py"), "-"]
+    manager.config["grants"] = {"per_repo": {str(repo): ["~/.cargo"]}}
+    started = manager.start(str(repo), "hello", grant_dirs=[str(fake_home / "extra")])
+    meta = json.loads((manager.runs / started["task_id"] / "meta.json").read_text())
+    add_dirs = [meta["command"][i + 1] for i, arg in enumerate(meta["command"]) if arg == "--add-dir"]
+    assert add_dirs == [str((fake_home / "extra").resolve()), str((fake_home / ".cargo").resolve())]
+    assert meta["command"].index("--add-dir") < meta["command"].index("-")
+    assert started["grants"] == add_dirs and "resumed_from" not in meta
+    assert wait(manager, started["task_id"])["status"] == "done"
+
+
+def test_start_refuses_a_denied_grant(setup, tmp_path, monkeypatch):
+    manager, repo = setup
+    fake_home = tmp_path / "fakehome"
+    (fake_home / ".ssh").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(fake_home))
+    with pytest.raises(TaskError, match="denied path"):
+        manager.start(str(repo), "x", grant_dirs=["~/.ssh"])
+
+
+MAXTOK_DSH = r'''
+import json, sys
+prompt = sys.stdin.read()
+def emit(**event): print(json.dumps(event), flush=True)
+emit(type="session", sessionId="session-mt", cwd=".")
+if "output-token limit" in prompt:
+    emit(type="final", sessionId="session-mt", reason={"kind": "completed"}, text="finished after continue")
+else:
+    emit(type="text", text="STEP 2/10")
+    emit(type="final", sessionId="session-mt", reason={"kind": "max-tokens"}, text="STEP 2/10")
+'''
+
+
+def test_max_tokens_task_is_continued_automatically_and_followed(setup, tmp_path):
+    manager, repo = setup
+    fake = tmp_path / "maxtok_dsh.py"
+    fake.write_text(MAXTOK_DSH)
+    manager.config["dsh"]["command"] = [sys.executable, str(fake), "-"]
+    first = manager.start(str(repo), "write a big crate")["task_id"]
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        meta = json.loads((manager.runs / first / "meta.json").read_text())
+        if meta.get("continued_as"):
+            break
+        time.sleep(0.1)
+    second = meta["continued_as"]
+    status = wait(manager, first)  # asked with the OLD id: follows the chain
+    assert status["status"] == "done" and status["task_id"] == second
+    assert status["continued_from"] == first and status["final_reason"] == "completed"
+    new_meta = json.loads((manager.runs / second / "meta.json").read_text())
+    assert new_meta["continued_from"] == first and new_meta["auto_continue_count"] == 1
+    assert new_meta["command"][new_meta["command"].index("--session-id") + 1] == "session-mt"
+    assert "output-token limit" in (manager.runs / second / "prompt.txt").read_text()
+    final = manager.final(first)
+    assert final["final_text"] == "finished after continue" and final["final_reason"] == "completed"
+
+
+def test_auto_continue_stops_at_the_limit(setup, tmp_path):
+    manager, repo = setup
+    fake = tmp_path / "always_maxtok.py"
+    fake.write_text(MAXTOK_DSH.replace('if "output-token limit" in prompt:', 'if False:'))
+    manager.config["dsh"]["command"] = [sys.executable, str(fake), "-"]
+    manager.config["auto_continue_max"] = 1
+    first = manager.start(str(repo), "big")["task_id"]
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        last = manager.latest(first)
+        if last != first and manager.status(last)["status"] != "running":
+            break
+        time.sleep(0.1)
+    last = manager.latest(first)
+    assert last != first
+    assert manager.status(first)["status"] == "failed"
+    assert manager.status(first)["final_reason"] == "max-tokens"
+    assert not json.loads((manager.runs / last / "meta.json").read_text()).get("continued_as")
+
+
+def test_auto_continue_can_be_disabled(setup, tmp_path):
+    manager, repo = setup
+    fake = tmp_path / "maxtok_dsh.py"
+    fake.write_text(MAXTOK_DSH)
+    manager.config["dsh"]["command"] = [sys.executable, str(fake), "-"]
+    manager.config["auto_continue_max"] = 0
+    first = manager.start(str(repo), "big")["task_id"]
+    status = wait(manager, first)
+    time.sleep(0.5)
+    assert status["status"] == "failed" and status["final_reason"] == "max-tokens"
+    assert manager.latest(first) == first
