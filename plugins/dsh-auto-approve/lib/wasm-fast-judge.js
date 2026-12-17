@@ -34,10 +34,22 @@
 
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { decideRequestJs, logDecision, resolveSessionCwd } from "./index.js";
 import { patchFilePaths } from "./rules.js";
+
+/**
+ * Opt-in (dsh-rs piece 3e): `DSH_AUTO_APPROVE_WASM_EAGER=1` skips V8's
+ * Liftoff baseline tier and compiles the module straight with TurboFan
+ * (`--no-liftoff`). Measured only: the flag is set at module load, before
+ * the first WebAssembly.Module compile in this process, and the default
+ * engine is never changed by it.
+ */
+if (process.env.DSH_AUTO_APPROVE_WASM_EAGER === "1") {
+  createRequire(import.meta.url)("node:v8").setFlagsFromString("--no-liftoff");
+}
 
 const DEFAULT_WASM_PATH = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
