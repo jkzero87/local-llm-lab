@@ -31,6 +31,7 @@ import {
   DANGEROUS_BASH_RULES,
   USER_ESCALATION_MODE,
   escalationMode,
+  judgeBashEscalation,
   isInsideHome,
   isOutsideHome,
   isSensitivePath,
@@ -91,6 +92,16 @@ export async function decideRequest(req) {
   if (mode !== undefined) {
     if (mode !== USER_ESCALATION_MODE) {
       return { outcome: "no-decision", rule: "defer.escalation-mode", target };
+    }
+    if (toolName === "bash") {
+      // Bash carries no target paths: the command itself is the target.
+      // Dangerous commands never reach here (step 1b) and the mode check
+      // above limited this to danger-full-access.
+      const verdict = judgeBashEscalation(command);
+      if (verdict.ok) {
+        return { outcome: "allowed-once", rule: "allow.bash-escalation-inside-home", target };
+      }
+      return { outcome: "no-decision", rule: verdict.rule, target };
     }
     if (paths === undefined) {
       return { outcome: "no-decision", rule: "defer.escalation-target-unknown", target };

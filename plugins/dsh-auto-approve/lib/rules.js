@@ -9,8 +9,11 @@
  *   1. ALWAYS_USER_TOOLS, dangerous bash commands, sensitive paths, and
  *      danger-full-access escalations outside $HOME stay with the user
  *      (no decision — the listener delegates with next()).
- *   2. ALLOW_ONCE_TOOLS with no rule above matching are allowed once.
- *   3. Everything else stays with the user (no decision).
+ *   2. A danger-full-access bash escalation is allowed once when the command
+ *      parses (shell-quote aware) and every path-like token stays inside $HOME
+ *      (see judgeBashEscalation below); otherwise it stays with the user.
+ *   3. ALLOW_ONCE_TOOLS with no rule above matching are allowed once.
+ *   4. Everything else stays with the user (no decision).
  * @module dsh-auto-approve/rules
  */
 
@@ -237,6 +240,278 @@ export function commandTouchesSensitivePath(command) {
       if (!pathLike && !token.startsWith(".env")) return false;
       return isSensitivePath(token);
     });
+}
+
+// ---------------------------------------------------------------------------
+// BASH ESCALATION SAFETY.
+//
+// A danger-full-access bash escalation carries no target path, so the command
+// itself is the target. `judgeBashEscalation` parses it (shell-quote aware,
+// conservative) and decides whether every path-like token stays inside $HOME.
+// Dangerous commands never reach it: DANGEROUS_BASH_RULES runs first in
+// decideRequest (condition a of the rule).
+// ---------------------------------------------------------------------------
+
+/** Marks a character the tokenizer escaped, so expansion keeps it literal. */
+const SHELL_ESCAPE = "\u0000";
+
+/**
+ * Judge a danger-full-access bash escalation.
+ *
+ * Allows (`allow.bash-escalation-inside-home`) only when ALL of these hold:
+ *   a) the command matches none of DANGEROUS_BASH_RULES — the caller checks
+ *      that before calling this (decideRequest step 1b);
+ *   b) no path-like token (nor any variable assigned a path-like value) refers
+ *      to a sensitive path (isSensitivePath);
+ *   c) every path-like token resolves inside $HOME after expanding `~`, $HOME
+ *      and same-command `VAR=value` assignments; variables that cannot be
+ *      resolved defer;
+ *   d) no redirection or argument targets an absolute path outside $HOME
+ *      (redirect targets are path-like tokens, so c covers d);
+ *   e) commands with no path-like tokens at all pass c/d.
+ *
+ * A path-like token starts with /, ~, ./ or ../, or contains a / and an
+ * extension. Anything that does not parse (unbalanced quotes, command
+ * substitution, subshells, heredocs) defers as `defer.bash-unparseable`.
+ * @param command - the bash command string.
+ * @returns `{ ok: true }` when safe to allow once, else `{ ok: false, rule }`.
+ */
+export function judgeBashEscalation(command) {
+  const parsed = tokenizeShellCommand(command);
+  if (parsed === undefined) return { ok: false, rule: "defer.bash-unparseable" };
+  const vars = new Map();
+  for (const segment of parsed) {
+    if (segment.length === 0) continue;
+    // Assignment prefixes at the head of a segment: `F=x cmd args`.
+    let at = 0;
+    while (at < segment.length && segment[at].kind === "word") {
+      const assignment = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/.exec(segment[at].raw);
+      if (assignment === null) break;
+      const expanded = expandShellWord(assignment[2], vars);
+      if (!expanded.ok) return { ok: false, rule: "defer.escalation-target-unknown" };
+      const verdict = judgePathValue(expanded.value);
+      if (!verdict.ok) return verdict;
+      vars.set(assignment[1], expanded.value);
+      at += 1;
+    }
+    // Every remaining word, and every redirection target, is path-checked.
+    for (; at < segment.length; at += 1) {
+      const expanded = expandShellWord(segment[at].raw, vars);
+      if (!expanded.ok) return { ok: false, rule: "defer.escalation-target-unknown" };
+      const verdict = judgePathValue(expanded.value);
+      if (!verdict.ok) return verdict;
+    }
+  }
+  return { ok: true };
+}
+
+/**
+ * Check one expanded word: sensitive path → defer; absolute path outside
+ * $HOME → defer; a relative path cannot be resolved to $HOME without a cwd,
+ * so it defers too (conservative). Non-path-like words pass.
+ */
+function judgePathValue(value) {
+  if (!isPathLikeToken(value)) return { ok: true };
+  if (isSensitivePath(value)) return { ok: false, rule: "defer.bash.sensitive-path" };
+  if (value.startsWith("/")) {
+    return isInsideHome(value)
+      ? { ok: true }
+      : { ok: false, rule: "defer.escalation-outside-home" };
+  }
+  return { ok: false, rule: "defer.escalation-target-unknown" };
+}
+
+/**
+ * True for tokens that name a filesystem path: they start with /, ~, ./ or
+ * ../, or contain a / and an extension. `scheme://` URLs are not filesystem
+ * paths and never match.
+ */
+function isPathLikeToken(value) {
+  if (value.length === 0) return false;
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(value)) return false;
+  if (value.startsWith("/") || value.startsWith("~")
+    || value.startsWith("./") || value.startsWith("../")) return true;
+  const base = value.slice(value.lastIndexOf("/") + 1);
+  return value.includes("/") && /\.[A-Za-z0-9]+$/.test(base);
+}
+
+/**
+ * Expand one token's shell syntax against the same-command assignments:
+ * a leading `~`, `$HOME`, `$VAR` and `${VAR}` resolve; an escaped character
+ * (SHELL_ESCAPE sentinel from the tokenizer) stays literal. `$1`, bare `$`
+ * and unknown variables are unresolvable → `{ ok: false }`.
+ */
+function expandShellWord(raw, vars) {
+  let out = "";
+  let i = 0;
+  while (i < raw.length) {
+    const c = raw[i];
+    if (c === SHELL_ESCAPE) {
+      if (i + 1 >= raw.length) return { ok: false };
+      out += raw[i + 1];
+      i += 2;
+      continue;
+    }
+    if (c === "~" && i === 0) {
+      if (raw.length === 1 || raw[1] === "/") {
+        out += homedir();
+        i += 1;
+        continue;
+      }
+      return { ok: false }; // `~user` forms: not ours to resolve.
+    }
+    if (c === "$") {
+      if (raw[i + 1] === "{") {
+        const end = raw.indexOf("}", i + 2);
+        if (end === -1) return { ok: false };
+        const name = raw.slice(i + 2, end);
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return { ok: false };
+        const value = lookupShellVar(name, vars);
+        if (value === undefined) return { ok: false };
+        out += value;
+        i = end + 1;
+        continue;
+      }
+      const match = /^\$([A-Za-z_][A-Za-z0-9_]*)/.exec(raw.slice(i));
+      if (match === null) return { ok: false }; // bare `$` or `$1`: unresolvable.
+      const value = lookupShellVar(match[1], vars);
+      if (value === undefined) return { ok: false };
+      out += value;
+      i += match[0].length;
+      continue;
+    }
+    out += c;
+    i += 1;
+  }
+  return { ok: true, value: out };
+}
+
+/** $HOME comes from the environment; other names from the command's assignments. */
+function lookupShellVar(name, vars) {
+  if (name === "HOME") return homedir();
+  return vars.get(name);
+}
+
+/**
+ * Split a command into unquoted segments (`|`, `;`, `&`, newline) and tokens,
+ * honouring single quotes, double quotes and backslash escapes. Returns
+ * `[{ kind: "word" | "redirect", raw }]` per segment, or undefined when the
+ * command does not parse: unbalanced quotes, command substitution `$(`,
+ * subshell parentheses, backticks, comments or heredocs.
+ */
+function tokenizeShellCommand(command) {
+  if (typeof command !== "string" || command.length === 0) return undefined;
+  if (command.includes("`") || command.includes("$(")) return undefined;
+  const segments = [[]];
+  let i = 0;
+  while (i < command.length) {
+    const c = command[i];
+    if (c === " " || c === "\t" || c === "\r") { i += 1; continue; }
+    if (c === "|" || c === ";" || c === "&" || c === "\n") {
+      // `&&`, `||`, `;;` collapse into the empty segment, dropped later.
+      segments.push([]);
+      i += 1;
+      continue;
+    }
+    if (c === "(" || c === ")" || c === "#") return undefined;
+    if (c === ">" || c === "<") {
+      let op = c;
+      i += 1;
+      while (command[i] === c && op.length < 3) { op += c; i += 1; }
+      if (op.startsWith("<<")) return undefined; // heredoc: body not parsed.
+      if (command[i] === "&") { op += "&"; i += 1; } // `>&2` fd duplication.
+      while (isShellWhitespace(command[i])) i += 1; // `> file` and `>file`.
+      const target = readShellWord(command, i);
+      if (target === undefined) return undefined;
+      segments[segments.length - 1].push({ kind: "redirect", raw: target.raw });
+      i = target.end;
+      continue;
+    }
+    const word = readShellWord(command, i);
+    if (word === undefined) return undefined;
+    segments[segments.length - 1].push({ kind: "word", raw: word.raw });
+    i = word.end;
+  }
+  return segments;
+}
+
+/**
+ * Read one word starting at `start` (quote-aware), returning `{ raw, end }`
+ * or undefined when it cannot be read (unbalanced quote, `$(`, subshell).
+ * Escaped characters are stored as SHELL_ESCAPE + the escaped character.
+ */
+function readShellWord(command, start) {
+  let i = start;
+  let raw = "";
+  let started = false;
+  while (i < command.length) {
+    const c = command[i];
+    if (isShellWhitespace(c)) break;
+    if (c === "'" || c === '"') {
+      const section = readShellQuoted(command, i);
+      if (section === undefined) return undefined;
+      raw += section.text;
+      i = section.end;
+      started = true;
+      continue;
+    }
+    if (c === "\\") {
+      if (i + 1 >= command.length) return undefined;
+      raw += SHELL_ESCAPE + command[i + 1];
+      i += 2;
+      started = true;
+      continue;
+    }
+    if (c === "|" || c === ";" || c === "&" || c === "\n" || c === "<" || c === ">") break;
+    if (c === "(" || c === ")") return undefined; // subshell: not parsed.
+    if (c === "$" && command[i + 1] === "(") return undefined; // command substitution.
+    raw += c;
+    i += 1;
+    started = true;
+  }
+  if (!started) return undefined;
+  return { raw, end: i };
+}
+
+/**
+ * Read a quoted section starting at `start`. Single quotes are literal — but
+ * `$` and a leading `~` are escaped so expansion keeps them literal. Inside
+ * double quotes, backslash escapes `$ " \`` and the expansion of `$VAR` is
+ * left to expandShellWord. Returns `{ text, end }` or undefined when the
+ * quote is unbalanced.
+ */
+function readShellQuoted(command, start) {
+  const quote = command[start];
+  if (quote === "'") {
+    let i = start + 1;
+    let text = "";
+    while (i < command.length && command[i] !== "'") {
+      text += command[i] === "$" ? SHELL_ESCAPE + "$" : command[i];
+      i += 1;
+    }
+    if (i >= command.length) return undefined; // unbalanced.
+    if (text.startsWith("~")) text = SHELL_ESCAPE + text; // literal `~'…'`.
+    return { text, end: i + 1 };
+  }
+  // Double quotes.
+  let i = start + 1;
+  let text = "";
+  while (i < command.length) {
+    const c = command[i];
+    if (c === '"') return { text, end: i + 1 };
+    if (c === "\\" && i + 1 < command.length && "$\\\"`".includes(command[i + 1])) {
+      text += SHELL_ESCAPE + command[i + 1];
+      i += 2;
+      continue;
+    }
+    text += c;
+    i += 1;
+  }
+  return undefined; // unbalanced.
+}
+
+function isShellWhitespace(c) {
+  return c === " " || c === "\t" || c === "\r";
 }
 
 /**
