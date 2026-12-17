@@ -1,0 +1,26 @@
+{
+  "name": "dsh-auto-approve",
+  "version": "0.1.0",
+  "description": "Answer routine approval prompts automatically and leave dangerous ones to the user: a dsh approval/request answerer",
+  "type": "module",
+  "main": "lib/index.js",
+  "files": [
+    "lib/index.js",
+    "lib/rules.js",
+    "cordis.patch.yml"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-user-approval": "0.2.x || 0.3.x"
+  }
+}

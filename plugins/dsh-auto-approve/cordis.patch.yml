@@ -1,0 +1,4 @@
+# dsh-auto-approve — answer routine approval requests automatically; leave dangerous ones to the user (approval/request)
+- insert:
+    - id: auto-approve
+      name: dsh-auto-approve

@@ -1,0 +1,215 @@
+/**
+ * dsh-auto-approve: an `approval/request` answerer that decides routine
+ * approvals itself and leaves dangerous ones to the user.
+ *
+ * The approval seam composes answerers as waterfall listeners on
+ * `approval/request` (packages/interaction/user-approval/src/index.ts:294-319,
+ * event declaration in src/types.ts:78-92): a listener returns an outcome to
+ * claim the request, or calls `next()` to delegate. This plugin registers one
+ * such listener. For every ask it resolves the tool call's arguments from the
+ * session log — `tool/call` events carry the raw model arguments and are
+ * appended before execution (packages/core/tools/src/batch.ts:243-250; the
+ * request itself carries no arguments, src/index.ts:126-127) — applies the
+ * rule tables in lib/rules.js, logs the decision as one JSON line to
+ * ~/.local/share/deepseek-harness/auto-approve.log, and then either claims
+ * the ask with `allowed-once` or delegates with `next()` — the normal prompt
+ * still appears for every request the plugin does not claim (a deployment
+ * with no downstream answerer fails closed to `unavailable`, src/index.ts:310).
+ *
+ * Fail-safe: any internal failure (session read, argument parse, log write)
+ * delegates to `next()` instead of claiming or failing the question closed —
+ * a throwing answerer would be normalized to `unavailable` (src/index.ts:316-318).
+ * @module dsh-auto-approve
+ */
+
+import { appendFile, mkdir } from "node:fs/promises";
+import { homedir } from "node:os";
+import path from "node:path";
+import {
+  ALWAYS_USER_TOOLS,
+  ALLOW_ONCE_TOOLS,
+  DANGEROUS_BASH_RULES,
+  USER_ESCALATION_MODE,
+  escalationMode,
+  isInsideHome,
+  isOutsideHome,
+  isSensitivePath,
+  patchFilePaths,
+} from "./rules.js";
+
+const name = "auto-approve";
+const inject = [];
+
+/** Rule id logged when a request cannot be judged because arguments are missing or unparseable. */
+const DEFER_NO_ARGUMENTS = "defer.arguments-unresolvable";
+
+/** File tools whose decision depends on a target path. */
+const PATH_TOOLS = ["write", "edit", "read", "apply_patch"];
+
+/**
+ * Decide one approval request against the rule tables.
+ *
+ * Reads the tool call's arguments from the request agent's session log when
+ * the request carries a `callId`. Never throws for a well-formed request:
+ * unreadable sessions and unparseable arguments degrade to "no decision".
+ * @param req - the approval request (agent, toolName, callId?, reason?).
+ * @returns `{ outcome, rule, target }` — `allowed-once` claims the ask,
+ *   `no-decision` delegates it; `target` is the logged path or command.
+ */
+export async function decideRequest(req) {
+  const toolName = typeof req.toolName === "string" ? req.toolName : "unknown";
+  const args = await resolveArguments(req);
+  const paths = targetPathsOf(toolName, args);
+  // The logged target: the tool's paths, or its command (bash, run_as_root, …).
+  const command = args !== undefined && typeof args.command === "string" ? args.command : undefined;
+  const target = paths !== undefined ? paths.join(" + ") : (command ?? "");
+
+  // 1a. Tools that always stay with the user.
+  if (ALWAYS_USER_TOOLS.includes(toolName)) {
+    return { outcome: "no-decision", rule: "defer.always-user-tool", target };
+  }
+
+  // 1b. Dangerous bash commands (any bash ask, escalation or not).
+  if (toolName === "bash") {
+    if (command === undefined) {
+      return { outcome: "no-decision", rule: DEFER_NO_ARGUMENTS, target };
+    }
+    for (const rule of DANGEROUS_BASH_RULES) {
+      if (rule.test(command)) {
+        return { outcome: "no-decision", rule: rule.rule, target };
+      }
+    }
+  }
+
+  // 1c. Sensitive paths: under a sensitive $HOME directory or a sensitive basename.
+  if (paths !== undefined && paths.some((p) => isSensitivePath(p))) {
+    return { outcome: "no-decision", rule: "defer.sensitive-path", target };
+  }
+
+  // 1d/2. Sandbox escalations (reason: `escalate sandbox to <mode>: ...`).
+  const mode = escalationMode(req.reason);
+  if (mode !== undefined) {
+    if (mode !== USER_ESCALATION_MODE) {
+      return { outcome: "no-decision", rule: "defer.escalation-mode", target };
+    }
+    if (paths === undefined) {
+      return { outcome: "no-decision", rule: "defer.escalation-target-unknown", target };
+    }
+    if (paths.every((p) => isInsideHome(p))) {
+      return { outcome: "allowed-once", rule: "allow.escalation-inside-home", target };
+    }
+    if (paths.some((p) => isOutsideHome(p))) {
+      return { outcome: "no-decision", rule: "defer.escalation-outside-home", target };
+    }
+    return { outcome: "no-decision", rule: "defer.escalation-target-unknown", target };
+  }
+
+  // 2. Routine tools with no dangerous rule matched.
+  if (ALLOW_ONCE_TOOLS.includes(toolName)) {
+    // File tools whose arguments could not be resolved cannot be checked
+    // for sensitive targets; delegate instead of guessing.
+    if (PATH_TOOLS.includes(toolName) && (args === undefined || paths === undefined)) {
+      return { outcome: "no-decision", rule: DEFER_NO_ARGUMENTS, target };
+    }
+    return { outcome: "allowed-once", rule: `allow.${toolName}`, target };
+  }
+
+  // 3. Everything else stays with the user.
+  return { outcome: "no-decision", rule: "defer.unknown-tool", target };
+}
+
+/**
+ * The parsed arguments of the tool call this request is about, resolved from
+ * the session log's `tool/call` events (appended before execution —
+ * packages/core/tools/src/batch.ts:243-250; the request itself carries no
+ * arguments — packages/interaction/user-approval/src/index.ts:126-127).
+ * Undefined when the request has no callId, the session cannot be read, or
+ * the logged arguments do not parse.
+ */
+async function resolveArguments(req) {
+  if (req.callId === undefined) return undefined;
+  const session = req.agent?.session;
+  if (session === null || typeof session !== "object" || typeof session.readEvents !== "function") return undefined;
+  const events = await session.readEvents();
+  if (!Array.isArray(events)) return undefined;
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index];
+    if (event?.type !== "tool/call" || event.data?.callId !== req.callId) continue;
+    try {
+      return JSON.parse(event.data.arguments);
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+/** The target paths a file tool's arguments name, or undefined for other tools. */
+function targetPathsOf(toolName, args) {
+  if (args === undefined || typeof args !== "object" || args === null) return undefined;
+  switch (toolName) {
+    case "write":
+    case "edit":
+    case "read":
+      return typeof args.file_path === "string" && args.file_path.length > 0
+        ? [args.file_path]
+        : undefined;
+    case "apply_patch":
+      return patchFilePaths(args.input);
+    default:
+      return undefined;
+  }
+}
+
+/** The log file path, resolved from $HOME at call time. */
+function logFile() {
+  return path.join(homedir(), ".local", "share", "deepseek-harness", "auto-approve.log");
+}
+
+/**
+ * Append one decision as a single JSON line to
+ * ~/.local/share/deepseek-harness/auto-approve.log.
+ * @param entry - `{ tool, target, decision, rule }`.
+ */
+export async function logDecision(entry) {
+  const file = logFile();
+  await mkdir(path.dirname(file), { recursive: true });
+  await appendFile(file, `${JSON.stringify({
+    time: new Date().toISOString(),
+    tool: entry.tool,
+    target: entry.target,
+    decision: entry.decision,
+    rule: entry.rule,
+  })}\n`, "utf8");
+}
+
+/**
+ * Install the `approval/request` answerer.
+ * @param ctx - the Cordis context.
+ */
+function apply(ctx) {
+  ctx.on("approval/request", async (req, next) => {
+    let decision;
+    try {
+      decision = await decideRequest(req);
+    } catch {
+      // Contain internal failure: delegate like any answerer instead of
+      // letting a throw fail the question closed (src/index.ts:316-318).
+      decision = { outcome: "no-decision", rule: "error.internal", target: "" };
+    }
+    try {
+      await logDecision({
+        tool: typeof req?.toolName === "string" ? req.toolName : "unknown",
+        target: decision.target.slice(0, 200),
+        decision: decision.outcome,
+        rule: decision.rule,
+      });
+    } catch {
+      // A log failure must never break the answerer chain.
+    }
+    if (decision.outcome === "allowed-once") return "allowed-once";
+    return next();
+  });
+}
+
+export { name, inject, apply };
