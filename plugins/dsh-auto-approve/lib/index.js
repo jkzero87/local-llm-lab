@@ -143,14 +143,24 @@ function wasmJudgeModule() {
   return wasmJudgePromise;
 }
 
+/** The fast WASM judge module, dynamically imported once and cached. */
+let wasmFastJudgePromise;
+function wasmFastJudgeModule() {
+  if (wasmFastJudgePromise === undefined) wasmFastJudgePromise = import("./wasm-fast-judge.js");
+  return wasmFastJudgePromise;
+}
+
 /**
  * Judge selection: the approval entry point used by `apply` and the tests.
  *
  * `DSH_AUTO_APPROVE_ENGINE=wasm` routes every request to lib/wasm-judge.js
  * (the Rust dsh-guard rules compiled to WebAssembly, crates/dsh-guard in the
- * dsh-rs repository). Any other value — including unset and `"js"` — keeps
- * the pure-JS path (decideRequestJs) byte-for-byte; lib/wasm-judge.js is
- * loaded only on the WASM path, so the default never touches WebAssembly.
+ * dsh-rs repository). `DSH_AUTO_APPROVE_ENGINE=wasm-fast` routes every
+ * request to lib/wasm-fast-judge.js (the same crate's fast judge behind a
+ * thin pointer/u32 ABI, piece 3d). Any other value — including unset and
+ * `"js"` — keeps the pure-JS path (decideRequestJs) byte-for-byte; the WASM
+ * modules are loaded only on their own paths, so the default never touches
+ * WebAssembly.
  * @param req - the approval request (agent, toolName, callId?, reason?).
  * @returns `{ outcome, rule, target }` — see decideRequestJs.
  */
@@ -167,6 +177,25 @@ export async function decideRequest(req) {
           target: "",
           decision: "wasm-fallback",
           rule: "wasm.engine-load-error",
+        });
+      } catch {
+        // A log failure must never break the answerer chain.
+      }
+      return decideRequestJs(req);
+    }
+  }
+  if (process.env.DSH_AUTO_APPROVE_ENGINE === "wasm-fast") {
+    try {
+      const { decideRequestWasmFast } = await wasmFastJudgeModule();
+      return await decideRequestWasmFast(req);
+    } catch {
+      // The fast WASM engine module itself could not load; fall back to JS.
+      try {
+        await logDecision({
+          tool: typeof req?.toolName === "string" ? req.toolName : "unknown",
+          target: "",
+          decision: "wasm-fallback",
+          rule: "wasm-fast.engine-load-error",
         });
       } catch {
         // A log failure must never break the answerer chain.
