@@ -48,16 +48,21 @@ const DEFER_NO_ARGUMENTS = "defer.arguments-unresolvable";
 const PATH_TOOLS = ["write", "edit", "read", "apply_patch"];
 
 /**
- * Decide one approval request against the rule tables.
+ * The pure-JavaScript judge: decide one approval request against the rule
+ * tables in lib/rules.js.
  *
  * Reads the tool call's arguments from the request agent's session log when
  * the request carries a `callId`. Never throws for a well-formed request:
  * unreadable sessions and unparseable arguments degrade to "no decision".
+ *
+ * This is the fallback engine and the default: with `DSH_AUTO_APPROVE_ENGINE`
+ * unset or `"js"` it is the whole judge path, byte-for-byte as before. The WASM
+ * engine (lib/wasm-judge.js) delegates back to it on any load/runtime error.
  * @param req - the approval request (agent, toolName, callId?, reason?).
  * @returns `{ outcome, rule, target }` — `allowed-once` claims the ask,
  *   `no-decision` delegates it; `target` is the logged path or command.
  */
-export async function decideRequest(req) {
+export async function decideRequestJs(req) {
   const toolName = typeof req.toolName === "string" ? req.toolName : "unknown";
   const args = await resolveArguments(req);
   const paths = targetPathsOf(toolName, args);
@@ -131,6 +136,47 @@ export async function decideRequest(req) {
   return { outcome: "no-decision", rule: "defer.unknown-tool", target };
 }
 
+/** The WASM judge module, dynamically imported once and cached. */
+let wasmJudgePromise;
+function wasmJudgeModule() {
+  if (wasmJudgePromise === undefined) wasmJudgePromise = import("./wasm-judge.js");
+  return wasmJudgePromise;
+}
+
+/**
+ * Judge selection: the approval entry point used by `apply` and the tests.
+ *
+ * `DSH_AUTO_APPROVE_ENGINE=wasm` routes every request to lib/wasm-judge.js
+ * (the Rust dsh-guard rules compiled to WebAssembly, crates/dsh-guard in the
+ * dsh-rs repository). Any other value — including unset and `"js"` — keeps
+ * the pure-JS path (decideRequestJs) byte-for-byte; lib/wasm-judge.js is
+ * loaded only on the WASM path, so the default never touches WebAssembly.
+ * @param req - the approval request (agent, toolName, callId?, reason?).
+ * @returns `{ outcome, rule, target }` — see decideRequestJs.
+ */
+export async function decideRequest(req) {
+  if (process.env.DSH_AUTO_APPROVE_ENGINE === "wasm") {
+    try {
+      const { decideRequestWasm } = await wasmJudgeModule();
+      return await decideRequestWasm(req);
+    } catch {
+      // The WASM engine module itself could not load; fall back to JS.
+      try {
+        await logDecision({
+          tool: typeof req?.toolName === "string" ? req.toolName : "unknown",
+          target: "",
+          decision: "wasm-fallback",
+          rule: "wasm.engine-load-error",
+        });
+      } catch {
+        // A log failure must never break the answerer chain.
+      }
+      return decideRequestJs(req);
+    }
+  }
+  return decideRequestJs(req);
+}
+
 /**
  * The parsed arguments of the tool call this request is about, resolved from
  * the session log's `tool/call` events (appended before execution —
@@ -138,8 +184,11 @@ export async function decideRequest(req) {
  * arguments — packages/interaction/user-approval/src/index.ts:126-127).
  * Undefined when the request has no callId, the session cannot be read, or
  * the logged arguments do not parse.
+ *
+ * Exported for lib/wasm-judge.js, which resolves arguments the same way
+ * before handing them to the Rust judge.
  */
-async function resolveArguments(req) {
+export async function resolveArguments(req) {
   if (req.callId === undefined) return undefined;
   const session = req.agent?.session;
   if (session === null || typeof session !== "object" || typeof session.readEvents !== "function") return undefined;
@@ -167,8 +216,11 @@ async function resolveArguments(req) {
  * header record, so as a fallback this scans the events for a `session`
  * record carrying `cwd` (top level or under `data`), in case a deployment
  * surfaces it there.
+ *
+ * Exported for lib/wasm-judge.js, which resolves the cwd the same way before
+ * handing it to the Rust judge.
  */
-async function resolveSessionCwd(req) {
+export async function resolveSessionCwd(req) {
   const session = req.agent?.session;
   if (session === null || typeof session !== "object") return undefined;
   const headerCwd = session.header?.cwd;
