@@ -28,14 +28,19 @@ function toolCallEvent(callId, toolName, args) {
 
 /** A request whose session log carries the call's `tool/call` event when args are given. */
 function request(toolName, options = {}) {
-  const { callId, reason, args } = options;
+  const { callId, reason, args, cwd, sessionEvents } = options;
   const events = [];
+  if (sessionEvents !== undefined) events.push(...sessionEvents);
   if (callId !== undefined && args !== undefined) events.push(toolCallEvent(callId, toolName, args));
+  const session = { readEvents: async () => events };
+  // The live Session exposes the working directory as `header.cwd`; tests can
+  // also inject it as a stored `session` record via `sessionEvents`.
+  if (cwd !== undefined) session.header = { cwd };
   return {
     toolName,
     ...(callId === undefined ? {} : { callId }),
     ...(reason === undefined ? {} : { reason }),
-    agent: { session: { readEvents: async () => events } },
+    agent: { session },
   };
 }
 
@@ -458,6 +463,103 @@ test("unsafe bash escalations are left to the user with their existing rules", a
   for (const [index, [command, rule]] of deferredCases.entries()) {
     const decision = await decideRequest(request("bash", {
       callId: `defer-esc-${index}`,
+      reason: escalation("danger-full-access"),
+      args: { command },
+    }));
+    assert.equal(decision.outcome, "no-decision", command);
+    assert.equal(decision.rule, rule, command);
+  }
+});
+
+// --- bash escalations: relative tokens, cd bases and the session cwd --------
+
+test("relative tokens resolve against a cd target inside $HOME", async (t) => {
+  withTempHome(t);
+  const allowedCases = [
+    // The exact command deferred on auto-approve.log line 9.
+    "cd ~/rust-lab && cargo build --release -p dsh-logs 2>&1 | tail -1 && ./target/release/dsh-logs usage --days 60 --out scratch/rust_usage.csv && wc -l scratch/rust_usage.csv",
+    "cd ~/rust-lab/dsh-logs && cp src/main.rs src/main.rs.bak",
+  ];
+  for (const [index, command] of allowedCases.entries()) {
+    const decision = await decideRequest(request("bash", {
+      callId: `cd-base-${index}`,
+      reason: escalation("danger-full-access"),
+      args: { command },
+    }));
+    assert.equal(decision.outcome, "allowed-once", command);
+    assert.equal(decision.rule, "allow.bash-escalation-inside-home", command);
+  }
+});
+
+test("relative tokens resolve against the session cwd from the session header", async (t) => {
+  const home = withTempHome(t);
+  const decision = await decideRequest(request("bash", {
+    callId: "session-cwd-header",
+    reason: escalation("danger-full-access"),
+    args: { command: "./run.sh" },
+    cwd: path.join(home, "rust-lab"),
+  }));
+  assert.equal(decision.outcome, "allowed-once");
+  assert.equal(decision.rule, "allow.bash-escalation-inside-home");
+});
+
+test("the session cwd falls back to a stored session record in the log", async (t) => {
+  const home = withTempHome(t);
+  // The raw session log stores its first record as `type: "session"` with a
+  // top-level `cwd` field (tools/token_stats.py:52-64 reads it that way).
+  const decision = await decideRequest(request("bash", {
+    callId: "session-cwd-event",
+    reason: escalation("danger-full-access"),
+    args: { command: "./run.sh" },
+    sessionEvents: [{ type: "session", cwd: path.join(home, "rust-lab") }],
+  }));
+  assert.equal(decision.outcome, "allowed-once");
+  assert.equal(decision.rule, "allow.bash-escalation-inside-home");
+});
+
+test("/dev/null, /dev/stdout, /dev/stderr and /dev/fd/N never read as outside $HOME", async (t) => {
+  withTempHome(t);
+  const decision = await decideRequest(request("bash", {
+    callId: "dev-null",
+    reason: escalation("danger-full-access"),
+    args: { command: "cargo test 2>&1 >/dev/null" },
+  }));
+  assert.equal(decision.outcome, "allowed-once");
+  assert.equal(decision.rule, "allow.bash-escalation-inside-home");
+  for (const command of ["ls > /dev/stdout", "ls 2> /dev/stderr", "ls > /dev/fd/3"]) {
+    const other = await decideRequest(request("bash", {
+      callId: `dev-${command}`,
+      reason: escalation("danger-full-access"),
+      args: { command },
+    }));
+    assert.equal(other.outcome, "allowed-once", command);
+    assert.equal(other.rule, "allow.bash-escalation-inside-home", command);
+  }
+});
+
+test("relative tokens with no cd and no session cwd stay with the user", async (t) => {
+  withTempHome(t);
+  const decision = await decideRequest(request("bash", {
+    callId: "rel-no-cwd",
+    reason: escalation("danger-full-access"),
+    args: { command: "./run.sh" },
+  }));
+  assert.equal(decision.outcome, "no-decision");
+  assert.equal(decision.rule, "defer.escalation-target-unknown");
+});
+
+test("cd outside $HOME, unresolvable cd targets and escaping paths keep their existing rules", async (t) => {
+  withTempHome(t);
+  const deferredCases = [
+    ["cd ~/rust-lab && cp a.txt ../../../../etc/x", "defer.escalation-outside-home"],
+    ["cd /etc && cp x y", "defer.escalation-outside-home"],
+    ["cd $NOPE && ls", "defer.escalation-target-unknown"],
+    ["cd ~/.ssh && cat id_ed25519", "defer.bash.sensitive-path"],
+    ["echo x > /tmp/y", "defer.escalation-outside-home"],
+  ];
+  for (const [index, [command, rule]] of deferredCases.entries()) {
+    const decision = await decideRequest(request("bash", {
+      callId: `cd-defer-${index}`,
       reason: escalation("danger-full-access"),
       args: { command },
     }));

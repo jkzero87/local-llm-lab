@@ -11,7 +11,9 @@
  *      (no decision — the listener delegates with next()).
  *   2. A danger-full-access bash escalation is allowed once when the command
  *      parses (shell-quote aware) and every path-like token stays inside $HOME
- *      (see judgeBashEscalation below); otherwise it stays with the user.
+ *      — relative tokens resolving against the session cwd or a `cd <path>`
+ *      segment (see judgeBashEscalation below); otherwise it stays with the
+ *      user.
  *   3. ALLOW_ONCE_TOOLS with no rule above matching are allowed once.
  *   4. Everything else stays with the user (no decision).
  * @module dsh-auto-approve/rules
@@ -273,13 +275,27 @@ const SHELL_ESCAPE = "\u0000";
  * A path-like token starts with /, ~, ./ or ../, or contains a / and an
  * extension. Anything that does not parse (unbalanced quotes, command
  * substitution, subshells, heredocs) defers as `defer.bash-unparseable`.
+ *
+ * Relative path tokens resolve against a base directory: the session cwd
+ * (`sessionCwd`, when the caller knows it) or the target of a `cd <path>`
+ * segment that resolves inside $HOME. A resolved path must still pass the
+ * sensitive check and stay inside $HOME. With no base directory a relative
+ * token defers, as before. The /dev pseudo-paths (/dev/null, /dev/stdout,
+ * /dev/stderr, /dev/fd/N) are harmless and never read as outside $HOME.
  * @param command - the bash command string.
+ * @param [sessionCwd] - the session's working directory, when known.
  * @returns `{ ok: true }` when safe to allow once, else `{ ok: false, rule }`.
  */
-export function judgeBashEscalation(command) {
+export function judgeBashEscalation(command, sessionCwd) {
   const parsed = tokenizeShellCommand(command);
   if (parsed === undefined) return { ok: false, rule: "defer.bash-unparseable" };
   const vars = new Map();
+  // Base directory for relative tokens: the session cwd, moved by every
+  // `cd <path>` segment that resolves inside $HOME. undefined = unknown.
+  let baseDir =
+    typeof sessionCwd === "string" && sessionCwd.startsWith("/")
+      ? sessionCwd
+      : undefined;
   for (const segment of parsed) {
     if (segment.length === 0) continue;
     // Assignment prefixes at the head of a segment: `F=x cmd args`.
@@ -289,16 +305,42 @@ export function judgeBashEscalation(command) {
       if (assignment === null) break;
       const expanded = expandShellWord(assignment[2], vars);
       if (!expanded.ok) return { ok: false, rule: "defer.escalation-target-unknown" };
-      const verdict = judgePathValue(expanded.value);
+      const verdict = judgePathValue(expanded.value, baseDir);
       if (!verdict.ok) return verdict;
       vars.set(assignment[1], expanded.value);
       at += 1;
+    }
+    // A `cd <path>` segment moves the base directory for later segments. A
+    // target that cannot be expanded, or does not resolve inside $HOME,
+    // defers with the existing rule names.
+    if (
+      at === 0 &&
+      segment[0]?.kind === "word" &&
+      segment[0].raw === "cd" &&
+      segment.length >= 2 &&
+      segment[1].kind === "word"
+    ) {
+      const expanded = expandShellWord(segment[1].raw, vars);
+      if (!expanded.ok) return { ok: false, rule: "defer.escalation-target-unknown" };
+      const verdict = judgeCwdTarget(expanded.value, baseDir);
+      if (!verdict.ok) return verdict;
+      baseDir = verdict.value;
+      at = 2; // the target is consumed; further words are checked normally.
+    } else if (
+      // A bare `cd` goes to $HOME, which is inside $HOME by definition.
+      at === 0 &&
+      segment.length === 1 &&
+      segment[0]?.kind === "word" &&
+      segment[0].raw === "cd"
+    ) {
+      baseDir = homedir();
+      continue;
     }
     // Every remaining word, and every redirection target, is path-checked.
     for (; at < segment.length; at += 1) {
       const expanded = expandShellWord(segment[at].raw, vars);
       if (!expanded.ok) return { ok: false, rule: "defer.escalation-target-unknown" };
-      const verdict = judgePathValue(expanded.value);
+      const verdict = judgePathValue(expanded.value, baseDir);
       if (!verdict.ok) return verdict;
     }
   }
@@ -306,19 +348,54 @@ export function judgeBashEscalation(command) {
 }
 
 /**
- * Check one expanded word: sensitive path → defer; absolute path outside
- * $HOME → defer; a relative path cannot be resolved to $HOME without a cwd,
- * so it defers too (conservative). Non-path-like words pass.
+ * Resolve a `cd` target: it must be inside $HOME and not a sensitive path, so
+ * the base directory the command moves to is one the rest of the judge
+ * accepts. Flags (`cd -`) cannot be resolved and defer.
  */
-function judgePathValue(value) {
+function judgeCwdTarget(value, baseDir) {
+  if (value.length === 0 || value.startsWith("-")) {
+    return { ok: false, rule: "defer.escalation-target-unknown" };
+  }
+  let target = value;
+  if (!target.startsWith("/")) {
+    if (baseDir === undefined) return { ok: false, rule: "defer.escalation-target-unknown" };
+    target = path.resolve(baseDir, target);
+  }
+  if (isSensitivePath(target)) return { ok: false, rule: "defer.bash.sensitive-path" };
+  if (!isInsideHome(target)) return { ok: false, rule: "defer.escalation-outside-home" };
+  return { ok: true, value: target };
+}
+
+/**
+ * Check one expanded word: sensitive path → defer; a /dev pseudo-path →
+ * harmless; absolute path outside $HOME → defer; a relative path resolves
+ * against `baseDir` when one is known, and the resolved path must still pass
+ * the sensitive check and stay inside $HOME. Without a base directory a
+ * relative path defers (conservative). Non-path-like words pass.
+ */
+function judgePathValue(value, baseDir) {
   if (!isPathLikeToken(value)) return { ok: true };
   if (isSensitivePath(value)) return { ok: false, rule: "defer.bash.sensitive-path" };
+  if (isHarmlessDevPath(value)) return { ok: true };
   if (value.startsWith("/")) {
     return isInsideHome(value)
       ? { ok: true }
       : { ok: false, rule: "defer.escalation-outside-home" };
   }
-  return { ok: false, rule: "defer.escalation-target-unknown" };
+  if (baseDir === undefined) return { ok: false, rule: "defer.escalation-target-unknown" };
+  const resolved = path.resolve(baseDir, value);
+  if (isSensitivePath(resolved)) return { ok: false, rule: "defer.bash.sensitive-path" };
+  return isInsideHome(resolved)
+    ? { ok: true }
+    : { ok: false, rule: "defer.escalation-outside-home" };
+}
+
+/**
+ * True for the /dev pseudo-paths that are never "outside $HOME": /dev/null,
+ * /dev/stdout, /dev/stderr and /dev/fd/N.
+ */
+function isHarmlessDevPath(value) {
+  return /^\/dev\/(null|stdout|stderr)$/.test(value) || /^\/dev\/fd\/\d+$/.test(value);
 }
 
 /**

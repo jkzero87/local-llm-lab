@@ -97,7 +97,9 @@ export async function decideRequest(req) {
       // Bash carries no target paths: the command itself is the target.
       // Dangerous commands never reach here (step 1b) and the mode check
       // above limited this to danger-full-access.
-      const verdict = judgeBashEscalation(command);
+      // Relative path tokens in the command resolve against the session cwd
+      // (and any `cd <path>` segment); see judgeBashEscalation in rules.js.
+      const verdict = judgeBashEscalation(command, await resolveSessionCwd(req));
       if (verdict.ok) {
         return { outcome: "allowed-once", rule: "allow.bash-escalation-inside-home", target };
       }
@@ -151,6 +153,38 @@ async function resolveArguments(req) {
     } catch {
       return undefined;
     }
+  }
+  return undefined;
+}
+
+/**
+ * The session's working directory, or undefined when it cannot be read.
+ *
+ * The live Session exposes it as `session.header.cwd` (SessionHeader.cwd,
+ * packages/core/session/src/types.ts; the raw session log stores the same
+ * value as its first `type: "session"` record, whose top-level `cwd` field
+ * tools/token_stats.py:52-64 reads). readEvents() does not replay that
+ * header record, so as a fallback this scans the events for a `session`
+ * record carrying `cwd` (top level or under `data`), in case a deployment
+ * surfaces it there.
+ */
+async function resolveSessionCwd(req) {
+  const session = req.agent?.session;
+  if (session === null || typeof session !== "object") return undefined;
+  const headerCwd = session.header?.cwd;
+  if (typeof headerCwd === "string" && headerCwd.length > 0) return headerCwd;
+  if (typeof session.readEvents !== "function") return undefined;
+  let events;
+  try {
+    events = await session.readEvents();
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(events)) return undefined;
+  for (const event of events) {
+    if (event?.type !== "session") continue;
+    const cwd = event.data?.cwd ?? event.cwd;
+    if (typeof cwd === "string" && cwd.length > 0) return cwd;
   }
   return undefined;
 }
