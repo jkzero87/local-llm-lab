@@ -29,12 +29,24 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { decideRequestJs, logDecision, resolveArguments, resolveSessionCwd } from "./index.js";
 
-const WASM_PATH = path.join(
+const DEFAULT_WASM_PATH = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
   "..",
   "wasm",
   "dsh_guard.wasm",
 );
+
+/**
+ * The artifact path: wasm/dsh_guard.wasm, or `DSH_AUTO_APPROVE_WASM_PATH`
+ * when set. The override exists ONLY for the test suite: it points the
+ * fallback scenarios at missing/corrupt copies in a temp dir, so the tests
+ * never move or overwrite the live artifact of the running plugin.
+ * Production never sets it. Read per load(), not at import time, so a test
+ * that sets the env before the first judge call still sees it.
+ */
+function wasmPath() {
+  return process.env.DSH_AUTO_APPROVE_WASM_PATH || DEFAULT_WASM_PATH;
+}
 
 /** The instantiated module, or null until the first successful load. */
 let instance = null;
@@ -48,7 +60,7 @@ let loadError = null;
 function load() {
   if (instance !== null || loadError !== null) return;
   try {
-    const bytes = readFileSync(WASM_PATH);
+    const bytes = readFileSync(wasmPath());
     const module = new WebAssembly.Module(bytes);
     instance = new WebAssembly.Instance(module, {});
   } catch (err) {

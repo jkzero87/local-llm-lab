@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -9,6 +9,10 @@ import { fileURLToPath } from "node:url";
  * The WASM engine must never break the answerer: a missing or corrupt
  * wasm/dsh_guard.wasm has to fall back to the pure-JS judge and append one
  * diagnostic line to the decision log.
+ *
+ * The scenarios never touch the live artifact: lib/wasm-judge.js reads the
+ * optional override DSH_AUTO_APPROVE_WASM_PATH (test-only), so each scenario
+ * points it at a missing path or at a corrupt copy in a temp dir.
  *
  * Each scenario imports a FRESH copy of lib/wasm-judge.js (the query string
  * busts the module cache, so every copy gets its own load state; the loader
@@ -22,6 +26,7 @@ const PLUGIN_WASM = path.join(
   "dsh_guard.wasm",
 );
 const REAL_HOME = process.env.HOME;
+const REAL_WASM_PATH = process.env.DSH_AUTO_APPROVE_WASM_PATH;
 
 /** Run one test under a temporary $HOME (os.homedir() follows $HOME). */
 function withTempHome(t) {
@@ -32,6 +37,15 @@ function withTempHome(t) {
     rmSync(home, { recursive: true, force: true });
   });
   return home;
+}
+
+/** Point DSH_AUTO_APPROVE_WASM_PATH at `p` for this test; restore after. */
+function withWasmPath(t, p) {
+  process.env.DSH_AUTO_APPROVE_WASM_PATH = p;
+  t.after(() => {
+    if (REAL_WASM_PATH === undefined) delete process.env.DSH_AUTO_APPROVE_WASM_PATH;
+    else process.env.DSH_AUTO_APPROVE_WASM_PATH = REAL_WASM_PATH;
+  });
 }
 
 function request(toolName, args) {
@@ -66,14 +80,10 @@ function readFallbackLog(home) {
 
 test("a missing wasm file falls back to the JS judge with one log line", async (t) => {
   const home = withTempHome(t);
-  // Registered after withTempHome's hook, so LIFO runs it before the temp
-  // home is deleted: the artifact is always moved back. The hold file is a
-  // sibling of the artifact: rename(2) cannot cross filesystems.
-  const hold = `${PLUGIN_WASM}.hold`;
-  renameSync(PLUGIN_WASM, hold);
-  t.after(() => {
-    renameSync(hold, PLUGIN_WASM);
-  });
+  // A path inside the temp dir that is never created: the load fails with
+  // ENOENT. The live wasm/dsh_guard.wasm is never moved.
+  const missing = path.join(home, "no-such-dsh_guard.wasm");
+  withWasmPath(t, missing);
 
   const { decideRequestWasm } = await freshJudge("missing");
   const decision = await decideRequestWasm(request("write", { file_path: path.join(home, "notes/todo.md"), content: "hi" }));
@@ -88,11 +98,10 @@ test("a missing wasm file falls back to the JS judge with one log line", async (
 
 test("a corrupt wasm file falls back to the JS judge with one log line", async (t) => {
   const home = withTempHome(t);
-  const original = readFileSync(PLUGIN_WASM);
-  writeFileSync(PLUGIN_WASM, Buffer.from("this is not a WebAssembly module"));
-  t.after(() => {
-    writeFileSync(PLUGIN_WASM, original);
-  });
+  // A corrupt COPY in the temp dir: the live artifact is read-only here.
+  const corrupt = path.join(home, "dsh_guard.corrupt.wasm");
+  writeFileSync(corrupt, Buffer.from("this is not a WebAssembly module"));
+  withWasmPath(t, corrupt);
 
   const { decideRequestWasm } = await freshJudge("corrupt");
   const decision = await decideRequestWasm(request("read", { file_path: path.join(home, "notes.md") }));
@@ -104,7 +113,7 @@ test("a corrupt wasm file falls back to the JS judge with one log line", async (
   assert.equal(entry.rule, "wasm.load-error");
 });
 
-test("the wasm artifact is intact after the fallback scenarios", () => {
+test("the live wasm artifact is untouched by the fallback scenarios", () => {
   const bytes = readFileSync(PLUGIN_WASM);
   // wasm magic number \0asm + version 1, and it still compiles.
   assert.deepEqual([...bytes.subarray(0, 8)], [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
