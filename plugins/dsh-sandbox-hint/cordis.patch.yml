@@ -1,0 +1,4 @@
+# dsh-sandbox-hint — append the effective sandbox mode and the next wider mode to denials (tools/post-execute)
+- insert:
+    - id: sandbox-hint
+      name: dsh-sandbox-hint

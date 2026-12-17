@@ -1,0 +1,25 @@
+{
+  "name": "dsh-sandbox-hint",
+  "version": "0.1.0",
+  "description": "Name the sandbox mode and the next wider mode on a sandbox denial: a dsh tools/post-execute listener",
+  "type": "module",
+  "main": "lib/index.js",
+  "files": [
+    "lib/index.js",
+    "cordis.patch.yml"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": "0.2.x || 0.3.x"
+  }
+}
