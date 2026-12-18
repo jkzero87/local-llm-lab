@@ -67,7 +67,7 @@ async function runCall(listeners, { callId = "c1", tool = "bash", withApproval =
   const result = Object.freeze({ content: Object.freeze([]), isError: false });
   seen.execute = await listenerFor(listeners, "tools/execute")(exec(callId, tool), async () => result);
   const accept = Object.freeze({ kind: "accept" });
-  seen.post = await listenerFor(listeners, "tools/post-execute")(exec(callId, tool), async () => accept);
+  seen.post = await listenerFor(listeners, "tools/post-execute")(exec(callId, tool), { content: [] }, async () => accept);
   seen.resultEvent = await listenerFor(listeners, "tools/result")(exec(callId, tool), result);
   await listenerFor(listeners, "session/event")(
     session, Object.freeze({ type: "tool/result", data: Object.freeze({ message: Object.freeze({ toolCallId: callId }) }) }),
@@ -139,7 +139,7 @@ test("waterfall listeners never alter the payload: same objects, next called onc
 
   calls = 0;
   const accept = Object.freeze({ kind: "accept" });
-  const post = await listenerFor(all, "tools/post-execute")(exec(), async () => { calls++; return accept; });
+  const post = await listenerFor(all, "tools/post-execute")(exec(), { content: [] }, async () => { calls++; return accept; });
   assert.equal(post, accept, "post-execute returns the downstream decision unchanged");
   assert.equal(calls, 1);
 
@@ -177,7 +177,7 @@ test("one complete call writes one line per point, in order, in a single append"
   await listenerFor(listeners, "session/event")({}, { type: "tool/call", data: { callId: "warm", name: "bash" } });
   await listenerFor(listeners, "tools/pre-execute")(warm(), async () => ({ kind: "allow" }));
   await listenerFor(listeners, "tools/execute")(warm(), async () => ({ content: [], isError: false }));
-  await listenerFor(listeners, "tools/post-execute")(warm(), async () => ({ kind: "accept" }));
+  await listenerFor(listeners, "tools/post-execute")(warm(), { content: [] }, async () => ({ kind: "accept" }));
   listenerFor(listeners, "tools/result")(warm(), { content: [], isError: false });
   assert.equal(existsSync(path.join(home, ".local", "share", "deepseek-harness", "tool-timing.jsonl")), false,
     "no write before the call's last point");
@@ -259,4 +259,39 @@ test("unrelated session events never reach the file", async (t) => {
   await sessionEvent({}, { type: "assistant/message", data: { message: {} } });
   await sessionEvent({}, { type: "tool/result", data: {} });
   assert.equal(existsSync(path.join(home, ".local")), false);
+});
+// 2026-12-17 regression: the post-execute listener was registered as (exec, next), so in
+// the app `next` was the tool result object and every tool call failed with
+// "next is not a function". Each listener's arity must match the harness signature
+// (packages/core/tools/src/events.ts:18,29,41,49; user-approval index.ts:309;
+// session index.ts:75): the delegate `next` is the LAST parameter of a waterfall.
+test("listener arity matches the harness event signatures", (t) => {
+  withTempHome(t);
+  withFlag(t, "1");
+  const { ctx, listeners } = fakeContext();
+  apply(ctx);
+  const expected = {
+    "session/event": 2,        // (session, event)
+    "tools/pre-execute": 2,    // (exec, next)
+    "approval/request": 2,     // (req, next)
+    "tools/execute": 2,        // (exec, next)
+    "tools/post-execute": 3,   // (exec, result, next)
+    "tools/result": 1,         // (exec, result) — the plugin only reads exec
+  };
+  for (const [event, arity] of Object.entries(expected)) {
+    assert.equal(listenerFor(listeners, event).length, arity, `${event} listener takes ${arity} parameters`);
+  }
+});
+
+test("post-execute calls the real next (third argument), not the result", async (t) => {
+  withTempHome(t);
+  withFlag(t, "1");
+  const { ctx, listeners } = fakeContext();
+  apply(ctx);
+  const result = Object.freeze({ content: [{ type: "text", text: "ok" }] });
+  let called = 0;
+  const decision = { kind: "accept" };
+  const out = await listenerFor(listeners, "tools/post-execute")(exec("c9"), result, async () => { called++; return decision; });
+  assert.equal(called, 1);
+  assert.equal(out, decision);
 });

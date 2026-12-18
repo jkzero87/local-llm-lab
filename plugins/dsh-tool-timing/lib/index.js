@@ -134,7 +134,8 @@ function apply(ctx) {
     return result;
   });
 
-  ctx.on("tools/post-execute", async (exec, next) => {
+  // Signature (packages/core/tools/src/events.ts:41): (exec, result, next) — three arguments.
+  ctx.on("tools/post-execute", async (exec, _result, next) => {
     record(exec.callId, exec.name, "post-execute-in");
     const decision = await next();
     record(exec.callId, exec.name, "post-execute-out");
