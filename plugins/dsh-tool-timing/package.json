@@ -1,0 +1,25 @@
+{
+  "name": "dsh-tool-timing",
+  "version": "0.1.0",
+  "description": "Opt-in (DSH_TOOL_TIMING=1) observe-only timing points on every tool call, buffered to one JSONL append per call",
+  "type": "module",
+  "main": "lib/index.js",
+  "files": [
+    "lib/index.js",
+    "cordis.patch.yml"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": "0.2.x || 0.3.x"
+  }
+}

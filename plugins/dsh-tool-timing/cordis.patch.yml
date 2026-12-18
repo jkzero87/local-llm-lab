@@ -1,0 +1,4 @@
+# dsh-tool-timing — opt-in per-call timing points for tool calls; registers nothing unless DSH_TOOL_TIMING=1
+- insert:
+    - id: tool-timing
+      name: dsh-tool-timing
