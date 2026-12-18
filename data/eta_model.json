@@ -1,0 +1,484 @@
+{
+  "additive": {
+    "kind_base_minutes": {
+      "analysis": 0.0,
+      "build-install": 1.006,
+      "docs": 1.6541,
+      "fix-code": 0.0414,
+      "other": 0.1737,
+      "research": 0.3763,
+      "write-code": 0.6019
+    },
+    "model_factors": {
+      "/home/jkzero/models/Inkling-2-Mini/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf": 1.264,
+      "/home/jkzero/models/Qwen3.8-27B-GSQ/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf": 3.0,
+      "inkling-2-mini-basalt": 1.038,
+      "qwen4-35b-a3b-nvfp4": 0.954
+    },
+    "prices": {
+      "per_1000_read_lines": 0.2612,
+      "per_100_code_lines": 0.2571,
+      "per_build": 0.0,
+      "per_command": 0.121,
+      "per_file_touched": 0.0393
+    }
+  },
+  "blocks_of_50": [
+    {
+      "block": 1,
+      "err_best": 1.4278720404937777,
+      "err_nosize": 1.6760195685544332,
+      "n": 50
+    },
+    {
+      "block": 2,
+      "err_best": 1.5354820100280935,
+      "err_nosize": 2.0183442483300666,
+      "n": 50
+    },
+    {
+      "block": 3,
+      "err_best": 1.499257288911737,
+      "err_nosize": 1.779160130732618,
+      "n": 50
+    },
+    {
+      "block": 4,
+      "err_best": 1.6531288523899166,
+      "err_nosize": 2.235813374719142,
+      "n": 50
+    },
+    {
+      "block": 5,
+      "err_best": 1.4305765250351186,
+      "err_nosize": 1.8070834598001941,
+      "n": 50
+    },
+    {
+      "block": 6,
+      "err_best": 1.4287871877074396,
+      "err_nosize": 1.5617344371651143,
+      "n": 50
+    },
+    {
+      "block": 7,
+      "err_best": 1.6027605622631902,
+      "err_nosize": 1.8554135031241261,
+      "n": 50
+    },
+    {
+      "block": 8,
+      "err_best": 1.586321784504022,
+      "err_nosize": 2.34287293564991,
+      "n": 50
+    },
+    {
+      "block": 9,
+      "err_best": 1.7145277999690964,
+      "err_nosize": 2.1852367816616507,
+      "n": 50
+    },
+    {
+      "block": 10,
+      "err_best": 1.9857316237096083,
+      "err_nosize": 2.1092459010131197,
+      "n": 50
+    },
+    {
+      "block": 11,
+      "err_best": 1.3978805029955086,
+      "err_nosize": 2.4398325780566896,
+      "n": 41
+    }
+  ],
+  "chosen": "B",
+  "chosen_params": {
+    "coef": [
+      -1.8636589595343944,
+      -0.04368019084787078,
+      -0.30141782572828274,
+      -0.12063602977121282,
+      -0.09842252957102367,
+      -0.05326923893813553,
+      0.7267008953907172,
+      -0.10927508053419162,
+      0.07401296962362583,
+      0.01574743345687346,
+      0.06453770465107211,
+      0.08318904491702128,
+      0.17052497017985455,
+      0.7998169230085744,
+      0.011276987008850499,
+      -0.18611262118261326,
+      0.360642595592741
+    ],
+    "type": "B"
+  },
+  "chosen_reason": "errA=1.6479 errB=1.5591",
+  "coverage_walk_forward": {
+    "B_best": {
+      "coverage": 0.559322033898305,
+      "n": 531
+    },
+    "B_nosize": {
+      "coverage": 0.5612052730696798,
+      "n": 531
+    }
+  },
+  "errors_walk_forward": {
+    "A_best": {
+      "all": 1.6479185626438269,
+      "ge10min": 1.4587010705623615,
+      "n_ge10min": 55
+    },
+    "A_nosize": {
+      "all": 2.0693113433416994,
+      "ge10min": 2.8081972058649045,
+      "n_ge10min": 16
+    },
+    "B_best": {
+      "all": 1.5591099701625366,
+      "ge10min": 1.5129857040751793,
+      "n_ge10min": 55
+    },
+    "B_nosize": {
+      "all": 1.9797908787164378,
+      "ge10min": 2.4398325780566896,
+      "n_ge10min": 13
+    },
+    "baseline": {
+      "all": 2.851275576341389,
+      "ge10min": null,
+      "n_ge10min": 0
+    },
+    "kind_only": {
+      "all": 1.9735142770658862,
+      "ge10min": null,
+      "n_ge10min": 0
+    }
+  },
+  "generated": "2026-12-18",
+  "half_life_tasks": 60.0,
+  "judged_model": "qwen4-35b-a3b-nvfp4",
+  "kind_bands_p20_p80_ratio": {
+    "analysis": [
+      0.5146,
+      1.5575
+    ],
+    "build-install": [
+      0.6695,
+      1.6585
+    ],
+    "docs": [
+      0.2706,
+      1.2809
+    ],
+    "fix-code": [
+      0.5941,
+      1.6129
+    ],
+    "other": [
+      0.4727,
+      1.8783
+    ],
+    "research": [
+      0.8302,
+      2.4808
+    ],
+    "write-code": [
+      0.6208,
+      1.4174
+    ]
+  },
+  "kind_counts": {
+    "analysis": 304,
+    "build-install": 17,
+    "docs": 50,
+    "fix-code": 127,
+    "other": 169,
+    "research": 81,
+    "write-code": 236
+  },
+  "multiplicative": {
+    "intercept_log_minutes": -1.8637,
+    "kind_log_offsets": {
+      "analysis": -0.1206,
+      "build-install": -0.0533,
+      "docs": 0.7267,
+      "fix-code": -0.3014,
+      "other": -0.1093,
+      "research": -0.0984,
+      "write-code": -0.0437
+    },
+    "log_size_coefficients": {
+      "builds": 0.0113,
+      "code_lines": 0.074,
+      "commands": 0.7998,
+      "doc_lines": 0.0157,
+      "files_touched": 0.0645,
+      "read_lines": 0.0832,
+      "searches": 0.1705,
+      "tests": -0.1861,
+      "web_calls": 0.3606
+    },
+    "model_factors": {
+      "/home/jkzero/models/Inkling-2-Mini/Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf": 1.54,
+      "/home/jkzero/models/Qwen3.8-27B-GSQ/Qwen3.8-27B-GSQ-RCO-IQ3_S-mtp.gguf": 3.0,
+      "inkling-2-mini-basalt": 1.353,
+      "qwen4-35b-a3b-nvfp4": 0.999
+    }
+  },
+  "n_fitted": 984,
+  "n_judged_walk_forward": 541,
+  "n_tasks": 984,
+  "sizes": {
+    "all": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      10.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "by_kind": {
+      "analysis": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        10.5,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "build-install": [
+        0.0,
+        0.0,
+        0.0,
+        161.0,
+        0.0,
+        15.0,
+        0.0,
+        2.0,
+        0.0
+      ],
+      "docs": [
+        0.0,
+        69.5,
+        1.0,
+        184.5,
+        0.0,
+        11.5,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "fix-code": [
+        31.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        11.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "other": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        2.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "research": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        3.0
+      ],
+      "write-code": [
+        300.0,
+        0.0,
+        3.5,
+        906.0,
+        0.0,
+        28.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "columns": [
+      "code_lines",
+      "doc_lines",
+      "files_touched",
+      "read_lines",
+      "searches",
+      "commands",
+      "builds",
+      "tests",
+      "web_calls"
+    ]
+  },
+  "typical_buckets_written_lines": {
+    "medium_max": 300,
+    "small_max": 50
+  },
+  "typical_minutes": {
+    "analysis": {
+      "large": {
+        "n": 0,
+        "p25_min": null,
+        "p50_min": null,
+        "p75_min": null
+      },
+      "medium": {
+        "n": 0,
+        "p25_min": null,
+        "p50_min": null,
+        "p75_min": null
+      },
+      "small": {
+        "n": 304,
+        "p25_min": 0.7,
+        "p50_min": 1.4,
+        "p75_min": 3.1
+      }
+    },
+    "build-install": {
+      "large": {
+        "n": 0,
+        "p25_min": null,
+        "p50_min": null,
+        "p75_min": null
+      },
+      "medium": {
+        "n": 0,
+        "p25_min": null,
+        "p50_min": null,
+        "p75_min": null
+      },
+      "small": {
+        "n": 17,
+        "p25_min": 1.0,
+        "p50_min": 2.7,
+        "p75_min": 7.7
+      }
+    },
+    "docs": {
+      "large": {
+        "n": 2,
+        "p25_min": 36.8,
+        "p50_min": 41.9,
+        "p75_min": 47.0
+      },
+      "medium": {
+        "n": 33,
+        "p25_min": 2.4,
+        "p50_min": 6.2,
+        "p75_min": 9.4
+      },
+      "small": {
+        "n": 15,
+        "p25_min": 1.8,
+        "p50_min": 3.7,
+        "p75_min": 12.8
+      }
+    },
+    "fix-code": {
+      "large": {
+        "n": 0,
+        "p25_min": null,
+        "p50_min": null,
+        "p75_min": null
+      },
+      "medium": {
+        "n": 30,
+        "p25_min": 1.3,
+        "p50_min": 2.8,
+        "p75_min": 5.0
+      },
+      "small": {
+        "n": 97,
+        "p25_min": 0.7,
+        "p50_min": 1.5,
+        "p75_min": 3.6
+      }
+    },
+    "other": {
+      "large": {
+        "n": 0,
+        "p25_min": null,
+        "p50_min": null,
+        "p75_min": null
+      },
+      "medium": {
+        "n": 5,
+        "p25_min": 1.6,
+        "p50_min": 2.6,
+        "p75_min": 5.9
+      },
+      "small": {
+        "n": 164,
+        "p25_min": 0.3,
+        "p50_min": 0.4,
+        "p75_min": 0.8
+      }
+    },
+    "research": {
+      "large": {
+        "n": 0,
+        "p25_min": null,
+        "p50_min": null,
+        "p75_min": null
+      },
+      "medium": {
+        "n": 0,
+        "p25_min": null,
+        "p50_min": null,
+        "p75_min": null
+      },
+      "small": {
+        "n": 81,
+        "p25_min": 0.5,
+        "p50_min": 0.9,
+        "p75_min": 2.3
+      }
+    },
+    "write-code": {
+      "large": {
+        "n": 121,
+        "p25_min": 6.0,
+        "p50_min": 9.5,
+        "p75_min": 20.6
+      },
+      "medium": {
+        "n": 115,
+        "p25_min": 2.5,
+        "p50_min": 4.3,
+        "p75_min": 9.0
+      },
+      "small": {
+        "n": 0,
+        "p25_min": null,
+        "p50_min": null,
+        "p75_min": null
+      }
+    }
+  },
+  "walk_forward_warmup": 100
+}
