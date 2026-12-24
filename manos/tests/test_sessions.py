@@ -237,3 +237,66 @@ def test_fixture_is_valid_jsonl():
     lines = [json.loads(line) for line in FIXTURE.read_text().splitlines() if line.strip()]
     assert lines[0]["type"] == "session"
     assert all("type" in event and ("seq" in event or event["type"] == "session") for event in lines)
+
+
+def test_list_sessions_merges_both_roots(tmp_path: Path, monkeypatch):
+    """Without a root argument the two roots' logs (dsh and Rustia) merge into one
+    newest-first list by file time, and each row is tagged with its app."""
+    dsh_root = tmp_path / "root-dsh"
+    rustia_root = tmp_path / "root-rustia"
+    dsh_dir = _place(dsh_root, name="session-dsh-0001")
+    rustia_dir = _place(rustia_root, name="session-rustia-0002")
+    os.utime(dsh_dir / "session.v4.jsonl", (T0 / 1000 - 100, T0 / 1000 - 100))
+    os.utime(rustia_dir / "session.v4.jsonl", (T0 / 1000 + 100, T0 / 1000 + 100))
+    monkeypatch.setattr(sessions, "ROOTS", [("dsh", dsh_root), ("rustia", rustia_root)])
+    rows = sessions.list_sessions()
+    assert [row["id"] for row in rows] == ["session-rustia-0002", "session-dsh-0001"]
+    assert [row["app"] for row in rows] == ["rustia", "dsh"]
+
+
+def test_resolve_finds_a_rustia_id_without_root(tmp_path: Path, monkeypatch):
+    """An id that exists only in the Rustia root is found without a root argument."""
+    rustia_root = tmp_path / "root-rustia"
+    _place(rustia_root, name="session-rustia-0003")
+    monkeypatch.setattr(sessions, "ROOTS",
+                        [("dsh", tmp_path / "missing-root"), ("rustia", rustia_root)])
+    assert sessions.timing("session-rustia-0003")["model_s"] == 18.0
+
+
+def test_missing_root_is_skipped(tmp_path: Path, monkeypatch):
+    """A root that does not exist is skipped: listing still works over the roots that
+    exist, and with none it returns an empty list instead of raising."""
+    good_root = tmp_path / "root-good"
+    _place(good_root, name="session-good-0001")
+    monkeypatch.setattr(sessions, "ROOTS",
+                        [("dsh", tmp_path / "missing-one"), ("rustia", good_root)])
+    assert [row["id"] for row in sessions.list_sessions()] == ["session-good-0001"]
+    monkeypatch.setattr(sessions, "ROOTS", [("dsh", tmp_path / "missing-one"),
+                                            ("rustia", tmp_path / "missing-two")])
+    assert sessions.list_sessions() == []
+
+
+def test_read_session_only_reasoning_line(tmp_path: Path):
+    """An assistant message with no text and no tool call prints one line instead of
+    nothing; a message whose content includes a tool call does not."""
+    events = [
+        {"type": "session", "version": 4, "id": "session-think-0001", "createdAt": T0,
+         "cwd": "/tmp/fixture-repo", "agentPreset": "standard-light"},
+        {"type": "assistant/message", "seq": 1, "time": T0 + 1000,
+         "data": {"turn": 1, "step": 1,
+                  "message": {"role": "assistant",
+                              "content": [{"type": "reasoning", "text": "thinking hard"}]}}},
+        {"type": "assistant/message", "seq": 2, "time": T0 + 2000,
+         "data": {"turn": 1, "step": 2,
+                  "message": {"role": "assistant",
+                              "content": [{"type": "reasoning", "text": "r"},
+                                          {"type": "tool-call", "id": "c1", "name": "bash",
+                                           "arguments": "{}"}]}}},
+    ]
+    session_dir = tmp_path / "--tmp-fixture-repo--" / "session-think-0001"
+    session_dir.mkdir(parents=True)
+    (session_dir / "session.v4.jsonl").write_text(
+        "\n".join(json.dumps(event) for event in events) + "\n")
+    text = sessions.read_session("session-think-0001", root=tmp_path)
+    assert "[assistant: only reasoning, 13 chars]" in text  # "thinking hard" is 13 chars
+    assert text.count("[assistant: only reasoning") == 1  # the tool-call message prints none

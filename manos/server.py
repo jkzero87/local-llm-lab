@@ -94,7 +94,7 @@ mcp = MCPServer(
         "agent can read and run commands but cannot write files. The local model is small: give one concrete, "
         "self-contained task per prompt with explicit file paths and a clear stop condition. task_start warns (but still starts) when tablero estimates the p75 duration exceeds the available time; pass effort (off, low, high or xhigh — the values the model in the overlay lists) to run this task at another reasoning effort, and wait_s > 0 to start and wait in one call. "
         "task_resume(task_id, prompt, grant_dirs) continues a finished task in the same dsh session: grant_dirs are extra writable directories Juan approved in the chat for that task; the grants last for that invocation only and must be repeated on every resume. "
-        "dsh_sessions / dsh_session_timing / dsh_session_read inspect dsh's own session logs (desktop app and headless runs alike) read-only: list recent sessions, split their wall time into model vs tool time, or read a session's transcript."
+        "dsh_sessions / dsh_session_timing / dsh_session_read inspect the session logs of both local agents read-only — dsh (desktop app and headless runs alike) and Rustia: list recent sessions (each tagged with its app), split their wall time into model vs tool time, or read a session's transcript."
     ),
 )
 
@@ -372,9 +372,10 @@ def check(repo: str, command: str) -> str:
 
 @mcp.tool()
 def dsh_sessions(limit: int = 10) -> dict:
-    """List the newest dsh sessions (desktop app and headless manos runs alike), newest first:
-    id, createdAt (ISO, America/Bogota), title (last session/title), cwd, preset, number of
-    steps and wall seconds. Read-only; never writes to the sessions folder."""
+    """List the newest sessions of both local agents — dsh (desktop app and headless runs
+    alike) and Rustia — merged newest first, each row tagged with its app ("dsh" or
+    "rustia"): id, createdAt (ISO, America/Bogota), title (last session/title), cwd, preset,
+    number of steps and wall seconds. Read-only; never writes to the sessions folder."""
     try:
         return _warn({"sessions": list_sessions(limit=max(1, min(int(limit), 100)))})
     except (OSError, RuntimeError) as error:
@@ -383,15 +384,15 @@ def dsh_sessions(limit: int = 10) -> dict:
 
 @mcp.tool()
 def dsh_session_timing(session_id: str) -> dict:
-    """Measure one dsh session from its per-event timestamps: active_s (the sum, over turns,
-    of turn/start -> the turn's own turn/end: the time actually worked, idle gaps — before
-    the first prompt or waiting for a permission grant — excluded), idle_inclusive_s (the
-    old wall time, createdAt -> last event, kept so nothing is lost), model_share
-    (model_s / active_s, 2 decimals), model_s (sum over steps of step/start ->
+    """Measure one session (dsh or Rustia) from its per-event timestamps: active_s (the sum,
+    over turns, of turn/start -> the turn's own turn/end: the time actually worked, idle
+    gaps — before the first prompt or waiting for a permission grant — excluded),
+    idle_inclusive_s (the old wall time, createdAt -> last event, kept so nothing is lost),
+    model_share (model_s / active_s, 2 decimals), model_s (sum over steps of step/start ->
     assistant/message), tool_s (sum of tool/result - tool/call, each callId counted once),
     the 3 slowest steps with their tool names and the 3 slowest tool calls with their job
-    label clipped to 100 chars. session_id comes from dsh_sessions (a bare uuid also works);
-    a direct log path is accepted too."""
+    label clipped to 100 chars. session_id comes from dsh_sessions (a bare uuid also works,
+    searched in both dsh and Rustia); a direct log path is accepted too."""
     try:
         return _warn(timing(session_id))
     except SessionNotFound as error:
@@ -402,9 +403,10 @@ def dsh_session_timing(session_id: str) -> dict:
 
 @mcp.tool()
 def dsh_session_read(session_id: str, max_chars: int = 6000) -> str:
-    """One dsh session as plain text, in order: user prompts, assistant text (reasoning blocks
-    excluded) and tool calls as one-liners. Longer than max_chars: clipped from the END (the
-    tail — the report — is kept). Read-only."""
+    """One session (dsh or Rustia) as plain text, in order: user prompts, assistant text
+    (reasoning blocks excluded; a reply with no text and no tool call prints one line
+    ``[assistant: only reasoning, N chars]``) and tool calls as one-liners. Longer than
+    max_chars: clipped from the END (the tail — the report — is kept). Read-only."""
     try:
         return _warn(read_session(session_id, max_chars=max(200, int(max_chars))))
     except SessionNotFound as error:

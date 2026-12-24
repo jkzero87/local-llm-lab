@@ -4,6 +4,8 @@ MCP server (stdio) that lets Claude in the Claude desktop app hand one task at a
 
 Tools: `stack_status`, `task_start(repo, prompt, available_min, effort, wait_s, grant_dirs)`, `task_resume(task_id, prompt, grant_dirs, available_min, effort, wait_s)`, `task_status(task_id)`, `task_report(task_id)`, `task_wait(task_id)`, `task_final(task_id)`, `task_stop(task_id)`, `check(repo, command)`.
 
+`dsh_sessions` / `dsh_session_timing` / `dsh_session_read` read the session logs of both apps — dsh (`~/.local/share/deepseek-harness/sessions`) and Rustia (`~/.local/share/dsh-rs/sessions`) — merged newest first, each row tagged with its app.
+
 ## How dsh runs
 
 - Command (in `config.toml`): `dsh --profile headless --patch dsh-basalt.overlay.yml --json --permission-mode workspace-write --approval-policy never -`, with the prompt on stdin and the task repo as cwd.

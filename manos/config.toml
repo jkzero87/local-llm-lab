@@ -12,6 +12,8 @@ allowed_repos = [
 # This file is re-read on every tool call: edits apply without restarting the Claude app.
 read_only_repos = [
   "~/deepseek-harness",
+  "~/.local/share/dsh-rs/sessions",
+  "~/logs",
 ]
 basalt_url = "http://127.0.0.1:8094"
 # Read only to build the Authorization header; never printed.

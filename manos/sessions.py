@@ -21,6 +21,10 @@ event with ``type``, ``seq`` and ``time`` (epoch ms). Event types used here:
 
 READ-ONLY: this module never writes to the sessions folder.
 
+Two apps write this format: dsh under ``~/.local/share/deepseek-harness/sessions`` and
+Rustia (dsh-rs) under ``~/.local/share/dsh-rs/sessions`` (``ROOTS``). Without a ``root``
+argument the functions search both roots; a root that does not exist is skipped.
+
 Decompression uses the ``zstandard`` module when installed, else shells out to ``zstd -dc``
 (stdlib subprocess). Uncompressed ``session.v4.jsonl`` files are read directly.
 """
@@ -43,6 +47,13 @@ except Exception:  # no tz data: Colombia does not observe DST, UTC-5 year-round
 
 SESSIONS_DIR = Path.home() / ".local" / "share" / "deepseek-harness" / "sessions"
 
+# The two apps that write this log format, in listing order. Rustia (dsh-rs) writes the
+# same session.v4.jsonl format under its own home; a root that does not exist is skipped.
+ROOTS: tuple[tuple[str, Path], ...] = (
+    ("dsh", SESSIONS_DIR),
+    ("rustia", Path.home() / ".local" / "share" / "dsh-rs" / "sessions"),
+)
+
 LOG_NAMES = ("session.v4.jsonl.zstd", "session.v4.jsonl.zst", "session.v4.jsonl")
 
 
@@ -58,8 +69,9 @@ def resolve_session_path(path_or_id: str | Path, root: Path | None = None) -> Pa
 
     Accepts a direct path to ``session.v4.jsonl[.zst|.zstd]`` or to the session directory, or an
     id like ``session-01809f3e-...`` (a bare uuid also works) searched across all cwd dirs.
+    Without ``root`` the id is searched in every root of ``ROOTS`` (dsh and Rustia); a root
+    that does not exist is skipped. With ``root``, only that root is searched.
     """
-    root = Path(root) if root is not None else SESSIONS_DIR
     candidate = Path(path_or_id).expanduser()
     if candidate.is_file():
         return candidate
@@ -73,10 +85,16 @@ def resolve_session_path(path_or_id: str | Path, root: Path | None = None) -> Pa
         sid = str(path_or_id)
         if not sid.startswith("session-"):
             sid = f"session-{sid}"
-        for log in sorted(root.glob(f"*/{sid}/session.v4.jsonl*")):
-            if log.is_file():
-                return log
-        raise SessionNotFound(f"no session {path_or_id!r} under {root}")
+        if root is not None:
+            roots = [Path(root)]
+        else:
+            roots = [r for _, r in ROOTS if r.is_dir()]
+        for rt in roots:
+            for log in sorted(rt.glob(f"*/{sid}/session.v4.jsonl*")):
+                if log.is_file():
+                    return log
+        where = root if root is not None else " or ".join(str(r) for _, r in ROOTS)
+        raise SessionNotFound(f"no session {path_or_id!r} under {where}")
     raise SessionNotFound(f"not a file or directory: {candidate}")
 
 
@@ -304,15 +322,22 @@ def list_sessions(limit: int = 20, root: Path | None = None) -> list[dict]:
     session/title), cwd, preset, number of steps and wall seconds.
 
     "Newest" is by the log file's mtime (last write); only the newest ``limit`` files are
-    parsed, the rest are not decompressed.
+    parsed, the rest are not decompressed. Without ``root`` the logs of every root in
+    ``ROOTS`` (dsh and Rustia) are merged into one newest-first list and each row carries
+    ``app`` ("dsh" or "rustia"); a root that does not exist is skipped. With ``root`` only
+    that root is listed, as before.
     """
-    root = Path(root) if root is not None else SESSIONS_DIR
-    logs = [log for log in root.glob("*/*/session.v4.jsonl*") if log.is_file()]
-    logs.sort(key=lambda log: log.stat().st_mtime, reverse=True)
+    if root is not None:
+        roots: list[tuple[str | None, Path]] = [(None, Path(root))]
+    else:
+        roots = [(name, r) for name, r in ROOTS if r.is_dir()]
+    logs = [(app, log) for app, rt in roots for log in rt.glob("*/*/session.v4.jsonl*")
+            if log.is_file()]
+    logs.sort(key=lambda pair: pair[1].stat().st_mtime, reverse=True)
     sessions = []
-    for log in logs[:max(0, limit)]:
+    for app, log in logs[:max(0, limit)]:
         info = _parse(_events(log))
-        sessions.append({
+        row = {
             "id": log.parent.name,
             "createdAt": _iso(info["created_ms"]),
             "title": info["title"],
@@ -320,7 +345,10 @@ def list_sessions(limit: int = 20, root: Path | None = None) -> list[dict]:
             "preset": info["preset"],
             "steps": info["steps"],
             "wall_s": info["wall_s"],
-        })
+        }
+        if app is not None:
+            row["app"] = app
+        sessions.append(row)
     return sessions
 
 
@@ -363,8 +391,11 @@ def timing(path_or_id: str | Path, root: Path | None = None) -> dict:
 
 def read_session(session_id: str | Path, max_chars: int = 6000, root: Path | None = None) -> str:
     """One session as plain text, in order: user prompts, assistant text (reasoning
-    blocks excluded) and tool calls as one-liners. When longer than max_chars the text is
-    clipped from the END (the tail — the report — is kept)."""
+    blocks excluded) and tool calls as one-liners. An assistant message with no text
+    and no tool call — a reply that ended while thinking — prints one line
+    ``[assistant: only reasoning, N chars]`` (N = the reasoning's chars) instead of
+    nothing. When longer than max_chars the text is clipped from the END (the tail —
+    the report — is kept)."""
     info = _parse(_events(session_id, root))
     events = info["_events"]
     labels = info["_labels"]
@@ -378,9 +409,17 @@ def read_session(session_id: str | Path, max_chars: int = 6000, root: Path | Non
                 if block.get("type") == "text" and (block.get("text") or "").strip():
                     lines.append("USER: " + block["text"].strip())
         elif etype == "assistant/message":
-            for block in (data.get("message") or {}).get("content", []):
+            blocks = (data.get("message") or {}).get("content", [])
+            printed_text = False
+            for block in blocks:
                 if block.get("type") == "text" and (block.get("text") or "").strip():
                     lines.append("ASSISTANT: " + block["text"].strip())
+                    printed_text = True
+            if not printed_text and not any(block.get("type") == "tool-call" for block in blocks):
+                # A reply that ended while thinking: no text and no tool call to show.
+                reasoning_chars = sum(len(block.get("text") or "")
+                                      for block in blocks if block.get("type") == "reasoning")
+                lines.append(f"[assistant: only reasoning, {reasoning_chars} chars]")
         elif etype == "tool/call":
             call_id = data.get("callId")
             label = labels.get(call_id)
