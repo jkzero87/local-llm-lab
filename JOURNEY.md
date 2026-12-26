@@ -125,8 +125,22 @@ Two more results, both from December 15:
 - **[themes/neon-nocturno](themes/neon-nocturno)** — personal skin for the desktop app. Measured per process: a live `backdrop-filter` and a full-window overlay made the renderer use about 2.5× more CPU while a session ran, so v0.4 bakes the blur into an image and moves the scanlines into the background.
 - **Biblioteca no longer starts twice per boot.** Every registered preset is mounted at startup, and the MCP server was declared in two presets; it now lives only in the default one (one `[biblioteca] starting` line, checked with the profile smoke test).
 
+## 12. December 16-25: Rustia, my own agent in Rust
+
+I stopped only adding plugins to someone else's agent and started building my own. [Rustia (dsh-rs)](https://github.com/jkzero87/dsh-rs) has its own desktop window, agent engine and model server, and runs a 35B model on the same 16 GB card. It began as a rewrite of parts of DeepSeek Harness, under one rule: a Rust piece stays only if it gives the same results and is equal or better when measured. The GPU work is still Basalt's.
+
+![Rustia working](https://raw.githubusercontent.com/jkzero87/dsh-rs/main/docs/img/rustia-working.png)
+
+- **Less waiting around the model.** On the same real task, 3 runs each side, the time per step outside the model went from 705.5 ms to 315.6 ms (median).
+- **Faster commands in the desktop app.** With only the command runner changed, a bash call went from 251 ms to 77 ms (median). It ships in my Linux build.
+- **Same tokens, less time.** The Rust tokenizer gave identical ids on 2,628,560 tokens from real prompts, 7.7x faster on a cold start.
+- **What did not win.** The approval judge stayed in JavaScript inside the plugin, because the Rust version started slower. My own draft model tied with the published one, so the published one stayed. Forgetting old text by use helps short sessions; long ones do not improve yet.
+
+Every number is in the [results table](https://github.com/jkzero87/dsh-rs#results), with the method in [RESULTS.md](https://github.com/jkzero87/dsh-rs/blob/main/RESULTS.md).
+
 ## Map of the repositories
 
+- **The agent I use every day:** [Rustia (dsh-rs)](https://github.com/jkzero87/dsh-rs)
 - **The story and the lab:** [local-llm-lab](README.md) — this repo: measurements, knowledge base ([kb/](kb/)), notes, plugins, manos and tablero.
 - **The agent platform:** [dsh-desktop-linux](https://github.com/jkzero87/dsh-desktop-linux) · [biblioteca](https://github.com/jkzero87/biblioteca) · [dsh-compaction-select](https://github.com/jkzero87/dsh-compaction-select) · [dsh-cite-sources](https://github.com/jkzero87/dsh-cite-sources) · [rust-lab](https://github.com/jkzero87/rust-lab) (a Rust rewrite of the image proxy in front of the model server, plus the `ses` tools for reading dsh session logs)
 - **Earlier agent designs:** [chimi](https://github.com/jkzero87/chimi) · [data-engineer-prep](https://github.com/jkzero87/data-engineer-prep) (where the first agent and suach live)
